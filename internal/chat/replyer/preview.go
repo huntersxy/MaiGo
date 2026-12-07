@@ -59,6 +59,9 @@ func (g *ReplyGenerator) persistStagePreview(ctx context.Context, result *ReplyG
 }
 
 func (g *ReplyGenerator) savePromptPreview(ctx context.Context, stage, sessionID, selectionReason string, requestMessages, outputMessages []llm.ContextItem, attemptsIn []GenerationAttempt, rawMetadata map[string]any) string {
+	if llm.RequestSnapshotsSuppressed(ctx) {
+		return ""
+	}
 	requestItems := sanitizePreviewItems(llm.SerializeContextItemsSnapshot(requestMessages), g.keepPreviewBase64())
 	outputItems := sanitizePreviewItems(llm.SerializeContextItemsSnapshot(outputMessages), g.keepPreviewBase64())
 	if len(requestItems) == 0 && len(outputItems) == 0 {

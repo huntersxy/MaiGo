@@ -149,11 +149,24 @@ func (r *Runtime) buildPlannerMonitorPayload(cycleDetail CycleDetail, state *Cyc
 		input.Interrupted = state.PlannerInterrupted
 		input.StartedAt = monitor.Seconds(derefTime(state.PlannerStartedAt))
 		input.EndedAt = monitor.Seconds(derefTime(state.PlannerEndedAt))
+		if response.PrivateScreen {
+			input.PrivateScreenToolNames = make([]string, 0, len(response.NativeToolCalls)+len(state.PrivateScreenToolNames))
+			for _, call := range response.NativeToolCalls {
+				input.PrivateScreenToolNames = append(input.PrivateScreenToolNames, call.ToolType)
+			}
+			input.PrivateScreenToolNames = append(input.PrivateScreenToolNames, state.PrivateScreenToolNames...)
+		}
 		if finalized {
 			input.AgentState = string(r.AgentState())
 			input.EndReason = state.CycleEnd.Reason
 			input.EndDetail = state.CycleEnd.Detail
-			if snapshot := r.PlannerRequestSnapshot(); snapshot != nil {
+			if response.PrivateScreen {
+				input.Request = &monitor.PlannerRequest{
+					SelectedHistoryCount: response.SelectedHistoryCount,
+					ToolCount:            response.ToolCount,
+					ContextSections:      plannerContextSectionObjects(response.ContextSections),
+				}
+			} else if snapshot := r.PlannerRequestSnapshot(); snapshot != nil {
 				input.Request = &monitor.PlannerRequest{
 					Messages:             plannerRequestMessageObjects(snapshot.Items),
 					SelectedHistoryCount: response.SelectedHistoryCount,

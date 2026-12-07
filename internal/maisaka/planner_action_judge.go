@@ -129,6 +129,7 @@ func (s *ChatLoopService) CompleteMissingPlannerAction(
 	cold := float32(0)
 	request := ChatRequest{
 		RequestKind:   "maisaka.planner_action_judge",
+		PrivateScreen: response.PrivateScreen,
 		ModelTaskName: "fast_model",
 		Items:         items,
 		Tools:         []ToolSpec{replySpec, waitSpec},
