@@ -63,6 +63,7 @@ var PassivePlannerFinalUserReminders = map[string]string{
 // ChatRequest 一次模型请求
 type ChatRequest struct {
 	RequestKind   string
+	PrivateScreen bool
 	ModelTaskName string
 	SystemPrompt  string
 	Items         []ContextItem
@@ -1008,21 +1009,24 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 	selected, reason := s.SelectLLMContextMessages(ordinaryHistory, requestKind, maxContextSize)
 	s.IncludeDayBoundaryTimeMessages = requestKind == "planner"
 	enableVisual := s.EnableVisualMessage && ResolveEnableVisualMessage(requestKind)
-	privateScreenRequest := requestKind == "planner" && len(privateScreens) > 0
-	if privateScreenRequest {
-		ctx = llm.SuppressRequestSnapshots(ctx)
-	}
 	items, historyItemCount := s.buildRequestMessages(selected, enableVisual, systemPrompt, injected, tail, finalUserMessage, strings.Join(deferredToolsReminder, "\n"))
 	if enableVisual && s.LimitImages != nil {
 		items = s.LimitImages(items, s.MaxImageNum)
 	}
 	items, tools = emitPlannerBeforeRequest(ctx, s.SessionID, items, tools, len(selected), reason)
-	var privateReplyItems []ContextItem
-	if privateScreenRequest {
-		privateReplyItems = cloneContextItems(items)
+	var screenItems []ContextItem
+	if requestKind == "planner" {
 		for _, observation := range privateScreens {
-			items = append(items, BuildContextItemsFromHistoryEntry(observation, enableVisual)...)
+			if len(observation.Images) > 0 && (!enableVisual || s.MaxImageNum <= 0) {
+				continue
+			}
+			screenItems = append(screenItems, BuildContextItemsFromHistoryEntry(observation, enableVisual)...)
 		}
+	}
+	var privateReplyItems []ContextItem
+	if len(screenItems) > 0 {
+		privateReplyItems = cloneContextItems(items)
+		items = append(items, screenItems...)
 		if enableVisual && s.LimitImages != nil {
 			items = s.LimitImages(items, s.MaxImageNum)
 		}
@@ -1042,6 +1046,7 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 	}
 	request := ChatRequest{
 		RequestKind:   requestKind,
+		PrivateScreen: len(screenItems) > 0,
 		ModelTaskName: ResolveModelTaskName(requestKind, s.ModelTaskName),
 		SystemPrompt:  systemPrompt,
 		Items:         items,
@@ -1051,11 +1056,15 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 		SessionID:     s.SessionID,
 		MaxImageSide:  s.MaxImageSide,
 	}
+	if request.PrivateScreen {
+		ctx = llm.SuppressRequestSnapshots(ctx)
+	}
 	response, err := client.Chat(ctx, request)
 	if err != nil {
-		return ChatResponse{}, err
+		return ChatResponse{PrivateScreen: request.PrivateScreen}, err
 	}
-	if requestKind == "planner" && !privateScreenRequest {
+	response.PrivateScreen = request.PrivateScreen
+	if requestKind == "planner" && !response.PrivateScreen {
 		requestClient := response.RequestClient
 		if requestClient == nil {
 			requestClient = client
@@ -1079,7 +1088,7 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 			MaxImageSide:   request.MaxImageSide,
 			CoveredHistory: cloneContextMessages(selected),
 		}, response.Usage.PromptTokens)
-	} else if privateScreenRequest {
+	} else if response.PrivateScreen {
 		requestClient := response.RequestClient
 		if requestClient == nil {
 			requestClient = client
@@ -1109,7 +1118,7 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 	if requestKind == "planner" {
 		judgment, judgeErr := s.CompleteMissingPlannerAction(ctx, response, tools, selected)
 		if judgeErr != nil {
-			return ChatResponse{}, judgeErr
+			return ChatResponse{PrivateScreen: response.PrivateScreen}, judgeErr
 		}
 		if judgment != nil {
 			response.ToolCalls = append(response.ToolCalls, judgment.ToolCall)

@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"MaiGo/internal/common/reasoningtrace"
+	"MaiGo/internal/llm_models"
 	"MaiGo/internal/maisaka/turn_trigger"
 )
 
@@ -262,10 +263,11 @@ func (e *ReasoningEngine) runCycleRound(ctx context.Context, cycleDetail CycleDe
 	state.PlannerEndedAt = &ended
 	state.PlannerDurationMs = ended.Sub(started).Milliseconds()
 	if err != nil {
+		state.Response.PrivateScreen = response.PrivateScreen
 		if errors.Is(err, ErrPlannerInterrupted) {
 			state.PlannerInterrupted = true
 			state.CycleEnd = CycleEnd{Reason: "planner_interrupted", Detail: "Planner 被新消息打断，当前轮结束。"}
-			interrupted, extraLines, retryMessages := e.handlePlannerInterrupt(ctx, err, roundIndex, roundText, state)
+			interrupted, extraLines, retryMessages := e.handlePlannerInterrupt(ctx, err, roundIndex, state, response.PrivateScreen)
 			state.Response = interrupted
 			state.PlannerExtraLines = extraLines
 			if len(retryMessages) == 0 {
@@ -290,12 +292,15 @@ func (e *ReasoningEngine) runCycleRound(ctx context.Context, cycleDetail CycleDe
 
 // handlePlannerInterrupt 对齐 _handle_planner_interrupt：
 // 广播打断状态，构造中断响应；有可展示片段时先写入历史，再决定是否并入新消息重试
-func (e *ReasoningEngine) handlePlannerInterrupt(ctx context.Context, err error, roundIndex int, roundText string, state *CycleRuntimeState) (ChatResponse, []string, []ContextMessage) {
+func (e *ReasoningEngine) handlePlannerInterrupt(ctx context.Context, err error, roundIndex int, state *CycleRuntimeState, privateScreen bool) (ChatResponse, []string, []ContextMessage) {
 	runtime := e.runtime
 	runtime.UpdateStageStatus("Planner 已打断", "请求被外部信号中断")
 	interruptedAt := time.Now()
 	partial := plannerPartialOutput(err)
-	partialText := partial.DisplayText()
+	var partialText string
+	if !privateScreen {
+		partialText = partial.DisplayText()
+	}
 	interruptedText := "Planner 收到新消息，开始重新决策"
 	if partialText != "" {
 		interruptedText = "[Planner 已被新消息打断，以下为未完成输出]\n\n" + partialText
@@ -304,6 +309,7 @@ func (e *ReasoningEngine) handlePlannerInterrupt(ctx context.Context, err error,
 	}
 	response := ChatResponse{
 		Content:              interruptedText,
+		PrivateScreen:        privateScreen,
 		SelectedHistoryCount: len(runtime.History()),
 		ToolCount:            state.ActionToolCount,
 		RawMessages: []ContextMessage{{
@@ -873,6 +879,9 @@ func (e *ReasoningEngine) handlePlannerResponseActions(ctx context.Context, resp
 	state.LastThought = plannerContent
 	// 无参数 wait 是终止信号：不写入工具调用，也不执行同批其它工具
 	if hasTerminalWaitToolCall(response.ToolCalls) {
+		if response.PrivateScreen {
+			state.PrivateScreenToolNames = append(state.PrivateScreenToolNames, "wait")
+		}
 		e.endPlannerNoToolCycle(state, "状态：已结束本轮思考")
 		state.CycleEnd = cycleEndForPauseTool("wait:end")
 		state.ToolResultSummaries = nil
@@ -889,6 +898,9 @@ func (e *ReasoningEngine) handlePlannerResponseActions(ctx context.Context, resp
 		}
 		message.LogicalTurnID = firstNonEmpty(message.LogicalTurnID, e.activeLogicalTurnID)
 		runtime.AppendHistory(message)
+	}
+	if response.PrivateScreen {
+		ctx = llm.SuppressRequestSnapshots(ctx)
 	}
 
 	if len(response.ToolCalls) > 0 {
@@ -950,6 +962,14 @@ func (e *ReasoningEngine) replyFromPlannerContent(ctx context.Context, content s
 		return
 	}
 	runtime.UpdateStageStatus("Replyer", "根据 Planner 正文生成可见回复")
+	if state.Response.PrivateScreen {
+		if state.ReplyTargetMessage == nil {
+			state.CycleEnd = CycleEnd{Reason: "planner_reply_failed", Detail: "没有可回复的真实消息。"}
+			return
+		}
+		state.PrivateScreenToolNames = append(state.PrivateScreenToolNames, "reply")
+		runtime.emitPlannerProgress(cycleDetail, state, nil, "")
+	}
 	result := executor.ReplyFromContent(ctx, content, state.ReplyTargetMessage, plannerReplyArguments(content, state.ReplyTargetMessage))
 	summary := result.Content
 	state.ToolResultSummaries = []string{summary}
@@ -961,6 +981,10 @@ func (e *ReasoningEngine) replyFromPlannerContent(ctx context.Context, content s
 	}}
 	if result.Success {
 		state.CycleEnd = CycleEnd{Reason: "planner_reply_end", Detail: "回复完成，已结束本轮思考。"}
+		return
+	}
+	if state.Response.PrivateScreen {
+		state.CycleEnd = CycleEnd{Reason: "planner_reply_failed", Detail: "回复失败，已结束本轮思考。"}
 		return
 	}
 	zap.L().Error(runtime.logPrefix + " Planner 正文触发回复失败：" + summary)
@@ -998,6 +1022,17 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 	deferredPostHistory := make([]ContextMessage, 0, len(toolCalls))
 	// 同一批工具调用共用本轮 trace，供预览记录互相索引
 	traceCtx := reasoningtrace.WithTraceID(ctx, reasoningtrace.NewTraceID())
+	private := state.Response.PrivateScreen
+	var available map[string]bool
+	if private && runtime.opts.Tools != nil {
+		specs, err := runtime.opts.Tools.AvailableTools(ctx)
+		if err == nil {
+			available = make(map[string]bool, len(specs))
+			for _, spec := range specs {
+				available[spec.Name] = true
+			}
+		}
+	}
 	replyPause := ""
 	var replyWaitSeconds *int
 	replyPauseCallID := ""
@@ -1016,7 +1051,9 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 			SessionID:     runtime.sessionID,
 			StreamID:      runtime.sessionID,
 		}
-		runtime.UpdateStageStatus("工具执行 · "+call.Name, fmt.Sprintf("第 %d/%d 个工具", index+1, len(toolCalls)))
+		if !private || available[call.Name] {
+			runtime.UpdateStageStatus("工具执行 · "+call.Name, fmt.Sprintf("第 %d/%d 个工具", index+1, len(toolCalls)))
+		}
 		started := time.Now()
 		result := ToolExecutionResult{Success: false, Content: "统一工具注册表尚未初始化。"}
 		isUnexpandedTool := !runtime.IsActionToolCurrentlyAvailable(call.Name)
@@ -1034,7 +1071,15 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 				Message:  "被动式 replyer 不调用 reply；决定发言时请直接输出回复指导，不要调用工具。",
 			}
 		} else if runtime.opts.Tools != nil {
-			result = e.invokeTool(traceCtx, invocation)
+			if private && !available[call.Name] {
+				result = ToolExecutionResult{ToolName: call.Name, Message: "当前会话不可用工具：" + call.Name}
+			} else {
+				if private {
+					state.PrivateScreenToolNames = append(state.PrivateScreenToolNames, call.Name)
+					runtime.emitPlannerProgress(cycleDetail, state, nil, "")
+				}
+				result = e.invokeTool(traceCtx, invocation)
+			}
 		}
 		if isUnexpandedTool && !result.Success {
 			result = appendDeferredToolParameterHint(result)
@@ -1043,11 +1088,13 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		if call.Name != "wait" {
 			runtime.resetConsecutiveWaitCount("tool:" + call.Name)
 		}
-		if runtime.opts.Tools != nil {
-			runtime.opts.Tools.AfterExecution(traceCtx, invocation, result)
+		if !private {
+			if runtime.opts.Tools != nil {
+				runtime.opts.Tools.AfterExecution(traceCtx, invocation, result)
+			}
+			// 先记录工具执行和副作用，再整理与追加历史
+			e.recordToolExecution(traceCtx, invocation, result, runtime.CurrentActionToolSpec(call.Name))
 		}
-		// 对齐 Python reasoning_engine.py:2125 先落库工具记录并处理副作用，再整理与追加历史
-		e.recordToolExecution(traceCtx, invocation, result, runtime.CurrentActionToolSpec(call.Name))
 
 		condensed := ""
 		rawContent := result.Content
