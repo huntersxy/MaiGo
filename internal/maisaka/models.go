@@ -273,9 +273,10 @@ type ContextItem struct {
 
 // ChatResponse 一次模型请求的响应
 type ChatResponse struct {
-	Content   string
-	Reasoning string
-	ToolCalls []ToolCall
+	Content       string
+	Reasoning     string
+	ToolCalls     []ToolCall
+	PrivateScreen bool
 	// RawMessages 按 Item 粒度写回历史的 envelope
 	RawMessages []ContextMessage
 	Usage       ChatUsage
@@ -348,22 +349,23 @@ type CycleDetail struct {
 
 // CycleRuntimeState 一轮内部循环中逐步积累的运行产物
 type CycleRuntimeState struct {
-	CycleDetail         CycleDetail
-	MaxRounds           int
-	RoundsRun           int
-	UsedTools           []string
-	ToolCallCount       int
-	PlannerExtraLines   []string
-	ToolResultSummaries []string
-	ToolMonitorResults  []map[string]any
-	ReplySent           bool
-	PausedTool          string
-	LastThought         string
-	LastResponse        ChatResponse
-	Stage               string
-	PlannerStartedAt    *time.Time
-	PlannerEndedAt      *time.Time
-	PlannerDurationMs   int64
+	CycleDetail            CycleDetail
+	MaxRounds              int
+	RoundsRun              int
+	UsedTools              []string
+	ToolCallCount          int
+	PlannerExtraLines      []string
+	ToolResultSummaries    []string
+	ToolMonitorResults     []map[string]any
+	PrivateScreenToolNames []string
+	ReplySent              bool
+	PausedTool             string
+	LastThought            string
+	LastResponse           ChatResponse
+	Stage                  string
+	PlannerStartedAt       *time.Time
+	PlannerEndedAt         *time.Time
+	PlannerDurationMs      int64
 	// ActionToolCount 本轮实际暴露给 Planner 的工具数量
 	ActionToolCount    int
 	ReplyTargetMessage *ContextMessage

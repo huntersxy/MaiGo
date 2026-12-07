@@ -12,33 +12,34 @@ type PlannerRequest struct {
 
 // PlannerSnapshotInput 一次 Planner 快照的全部输入
 type PlannerSnapshotInput struct {
-	SessionID          string
-	RunID              string
-	CycleID            int
-	ScopeID            string
-	SessionIDs         []string
-	Request            *PlannerRequest
-	Content            string
-	Reasoning          string
-	ModelName          string
-	ToolCalls          []map[string]any
-	NativeToolCalls    []map[string]any
-	PromptTokens       int
-	CompletionTokens   int
-	PromptCacheHit     int
-	PromptCacheMiss    int
-	DurationMS         float64
-	PlannerActionJudge map[string]any
-	PromptHTMLURI      string
-	StartedAt          *float64
-	EndedAt            *float64
-	Tools              []map[string]any
-	TimeRecords        map[string]any
-	AgentState         string
-	EndReason          string
-	EndDetail          string
-	ActiveToolCallID   string
-	Interrupted        bool
+	SessionID              string
+	RunID                  string
+	CycleID                int
+	ScopeID                string
+	SessionIDs             []string
+	Request                *PlannerRequest
+	Content                string
+	Reasoning              string
+	ModelName              string
+	ToolCalls              []map[string]any
+	NativeToolCalls        []map[string]any
+	PromptTokens           int
+	CompletionTokens       int
+	PromptCacheHit         int
+	PromptCacheMiss        int
+	DurationMS             float64
+	PlannerActionJudge     map[string]any
+	PromptHTMLURI          string
+	StartedAt              *float64
+	EndedAt                *float64
+	Tools                  []map[string]any
+	TimeRecords            map[string]any
+	AgentState             string
+	EndReason              string
+	EndDetail              string
+	ActiveToolCallID       string
+	Interrupted            bool
+	PrivateScreenToolNames []string
 }
 
 // BuildPlannerSnapshotPayload 构造 emit_planner_snapshot 的载荷
@@ -46,6 +47,13 @@ type PlannerSnapshotInput struct {
 // 顶层会话/轮次标识 + request/planner/tools/final_state 四个区块；progress 不携带
 // 请求区块与最终状态，与 Python 传 None 的效果一致。
 func BuildPlannerSnapshotPayload(in PlannerSnapshotInput, finalized bool) map[string]any {
+	private := in.PrivateScreenToolNames != nil
+	if private {
+		in.Content, in.Reasoning, in.PromptHTMLURI = "", "", ""
+		in.ToolCalls, in.NativeToolCalls, in.Tools = nil, nil, nil
+		in.ActiveToolCallID, in.EndDetail = "", ""
+		in.PlannerActionJudge = nil
+	}
 	payload := map[string]any{
 		"session_id":          in.SessionID,
 		"cycle_id":            in.CycleID,
@@ -68,6 +76,9 @@ func BuildPlannerSnapshotPayload(in PlannerSnapshotInput, finalized bool) map[st
 	if in.ScopeID != "" {
 		payload["focus_scope_id"] = in.ScopeID
 		payload["focus_session_ids"] = in.SessionIDs
+	}
+	if private {
+		payload["private_screen_tool_names"] = in.PrivateScreenToolNames
 	}
 	payload["planner"] = map[string]any{
 		"content":                  in.Content,
@@ -94,8 +105,12 @@ func BuildPlannerSnapshotPayload(in PlannerSnapshotInput, finalized bool) map[st
 			"end_detail":   in.EndDetail,
 		}
 		if in.Request != nil {
+			messages := in.Request.Messages
+			if private {
+				messages = nil
+			}
 			payload["request"] = map[string]any{
-				"messages":               SerializeMessages(in.Request.Messages),
+				"messages":               SerializeMessages(messages),
 				"selected_history_count": in.Request.SelectedHistoryCount,
 				"tool_count":             in.Request.ToolCount,
 				"context_sections":       in.Request.ContextSections,
