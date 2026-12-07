@@ -26,6 +26,13 @@ die() { printf '[update] 错误: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "需要 root 运行"
 command -v python3 >/dev/null || die "需要 python3 解析 Release JSON"
 
+machine="$(uname -m)"
+case "$machine" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "不支持的架构：${machine}（支持 amd64 和 arm64）" ;;
+esac
+
 api_base="https://api.github.com/repos/${REPO}"
 body="$(mktemp)"
 trap 'rm -f "$body"' EXIT
@@ -83,20 +90,22 @@ case "$code" in
 esac
 
 # 输出：tag / 资产名 / 资产地址 / 大小 / sha256 / Release 记录的提交
-parsed="$(python3 - "$body" <<'PY'
+parsed="$(python3 - "$body" "$arch" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     release = json.load(handle)
 tag = release.get("tag_name") or ""
+arch = sys.argv[2]
 asset = next(
     (a for a in release.get("assets", [])
-     if a.get("name", "").endswith("-linux-amd64.tar.gz")),
+     if a.get("name", "").startswith("maigo-")
+     and a["name"].endswith(f"-linux-{arch}.tar.gz")),
     None,
 )
 if not tag:
     sys.exit("tag_name 缺失")
 if asset is None:
-    sys.exit(f"{tag} 中没有 linux-amd64 发布包")
+    sys.exit(f"{tag} 中没有 linux-{arch} 发布包")
 digest = (asset.get("digest") or "").removeprefix("sha256:")
 commit = ""
 for line in (release.get("body") or "").splitlines():

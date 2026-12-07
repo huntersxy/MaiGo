@@ -54,10 +54,10 @@ sudo bash deploy/host/migrate-from-docker.sh /opt/maigo
 | 版本 | push `v*` tag | `v1.4.5` | 归档、指定版本部署 |
 
 push `main` 的流程：CI 构建 → 创建 `rolling-<短提交>` → SSH 调 `ci-trigger.sh <提交号>` →
-服务器 `update.sh --expect-commit` 定位 `rolling-<提交前7位>`，确认 Release 里的提交匹配后，从
-`MAIGO_GH_MIRRORS`（默认 `gh-proxy.com`、`ghfast.top`）下载 44MB 包，
+服务器 `update.sh --expect-commit` 定位 `rolling-<提交前7位>`，按宿主架构选择 AMD64 或 ARM64 包。
+确认 Release 里的提交匹配后，从 `MAIGO_GH_MIRRORS`（默认 `gh-proxy.com`、`ghfast.top`）下载，
 用 GitHub API 的 sha256 digest 校验，再交给 `deploy.sh`。部署完成后 CI 只保留最新
-10 个 `rolling-*` Release，其余连同 tag 删除。
+3 个 `rolling-*` Release，其余连同 tag 删除。
 
 手动触发（无参数时自动取最新的 `rolling-*`）：
 
@@ -68,7 +68,8 @@ sudo MAIGO_RELEASE=rolling-abc1234 /opt/maigo/deploy/update.sh   # 指定某次�
 sudo MAIGO_RELEASE=latest /opt/maigo/deploy/update.sh            # 改跟正式版本 Release
 ```
 
-也支持离线包：把 `maigo-<ver>-linux-amd64.tar.gz` 放进 `incoming/` 后
+离线部署时，把宿主对应的 `maigo-<ver>-linux-amd64.tar.gz` 或
+`maigo-<ver>-linux-arm64.tar.gz` 放进 `incoming/`。以 AMD64 为例：
 
 ```bash
 /opt/maigo/deploy/deploy.sh /opt/maigo/incoming/maigo-1.4.5-linux-amd64.tar.gz
