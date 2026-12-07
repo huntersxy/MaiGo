@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"MaiGo/internal/common/logger"
+
 	"go.uber.org/zap"
 )
 
@@ -204,7 +206,7 @@ func (r attemptRunner) runWithRetry(runCtx, parentCtx context.Context, recorder 
 					zap.Int("max_attempts", r.Policy.MaxAttempts))...)
 			return lastErr
 		}
-		zap.L().Warn("模型请求失败，准备重试",
+		zap.L().Warn(logger.ModelRetryMessage,
 			append(r.logFields(runCtx, recorder, logicalTurnID, lastErr),
 				zap.Int("attempt", attempt+1),
 				zap.Int("max_attempts", r.Policy.MaxAttempts),

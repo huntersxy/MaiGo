@@ -2,6 +2,7 @@ package logger
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +11,8 @@ import (
 
 	"go.uber.org/zap/zapcore"
 )
+
+const ModelRetryMessage = "模型请求失败，准备重试"
 
 // WebUIEntry 对齐 Dashboard LogEntry（legacy /ws/logs 与 unified logs 域）
 type WebUIEntry struct {
@@ -137,10 +140,36 @@ func publishRawLogLine(line string, seq uint64) {
 }
 
 type webUIRawLogFields struct {
-	Level  any `json:"level"`
-	Logger any `json:"logger"`
-	Msg    any `json:"msg"`
-	Time   any `json:"time"`
+	Level       any `json:"level"`
+	Logger      any `json:"logger"`
+	Msg         any `json:"msg"`
+	Time        any `json:"time"`
+	Model       any `json:"model"`
+	Task        any `json:"task"`
+	RequestType any `json:"request_type"`
+}
+
+var retryLogIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$`)
+
+func (fields webUIRawLogFields) displayMessage() string {
+	message := anyString(fields.Msg)
+	if message != ModelRetryMessage {
+		return message
+	}
+	// Dashboard 1.10.9 的终端只渲染 message。重试日志只附加诊断标识符。
+	for _, field := range []struct {
+		key   string
+		value any
+	}{
+		{"model", fields.Model},
+		{"task", fields.Task},
+		{"request_type", fields.RequestType},
+	} {
+		if value, ok := field.value.(string); ok && len(value) <= 128 && retryLogIdentifier.MatchString(value) {
+			message += " " + field.key + "=" + value
+		}
+	}
+	return message
 }
 
 func parseWebUIEntry(line string, seq uint64) (WebUIEntry, bool) {
@@ -153,7 +182,6 @@ func parseWebUIEntry(line string, seq uint64) (WebUIEntry, bool) {
 	if module == "" {
 		module = "MaiGo"
 	}
-	message := anyString(fields.Msg)
 	timeText, millis := parseWebUITimestamp(anyString(fields.Time))
 	id := strconv.FormatInt(millis, 10) + "_" + strconv.FormatUint(seq, 10)
 	return WebUIEntry{
@@ -161,7 +189,7 @@ func parseWebUIEntry(line string, seq uint64) (WebUIEntry, bool) {
 		Timestamp: timeText,
 		Level:     normalizeWebUILevel(levelText),
 		Module:    module,
-		Message:   message,
+		Message:   fields.displayMessage(),
 	}, true
 }
 
