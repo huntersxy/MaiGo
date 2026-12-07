@@ -216,6 +216,7 @@ jobs:
             ${{ steps.package.outputs.name }}.tar.gz.sha256
             ${{ steps.package.outputs.zip }}
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   publish:
