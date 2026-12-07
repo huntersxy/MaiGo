@@ -167,7 +167,8 @@ func (r *Runtime) backgroundTaskDeps() services.BackgroundTaskDeps {
 				r.logger.Warning("[native] embedding 恢复探测失败: " + err.Error())
 				return
 			}
-			if memruntime.PyTruthy(result["recovered"]) {
+			// 退出 embedding 降级态由状态服务记录，这里只记录向量通道恢复。
+			if memruntime.PyTruthy(result["vector_restored"]) {
 				r.logger.Info("[native] embedding 恢复探测已恢复向量通道")
 			}
 		},
