@@ -626,34 +626,21 @@ func (d Deps) handleMemoryImagesGet(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "A_Memorix 服务未接线: image_memory/get")
 		return
 	}
-	// 对齐 get_image_memory：为每条出现补 chat_name，空 chat_id 视为全局记忆
-	occurrences, _ := payload["occurrences"].([]any)
+	occurrences, _ := payload["occurrences"].([]map[string]any)
 	chatIDs := make([]string, 0, len(occurrences))
-	for _, raw := range occurrences {
-		occurrence, _ := raw.(map[string]any)
-		if occurrence == nil {
-			continue
-		}
+	for _, occurrence := range occurrences {
 		if chatID := anyTrimmed(occurrence["chat_id"]); chatID != "" {
 			chatIDs = append(chatIDs, chatID)
 		}
 	}
 	names := d.memorySourceChatNames(r.Context(), chatIDs)
-	for _, raw := range occurrences {
-		occurrence, _ := raw.(map[string]any)
-		if occurrence == nil {
-			continue
-		}
+	for _, occurrence := range occurrences {
 		chatID := anyTrimmed(occurrence["chat_id"])
-		if chatID == "" {
+		if name := names[chatID]; name != "" {
+			occurrence["chat_name"] = name
+		} else if chatID == "" && occurrence["scope_type"] == "global" {
 			occurrence["chat_name"] = "全局记忆"
-			continue
 		}
-		name := names[chatID]
-		if name == "" {
-			name = chatID
-		}
-		occurrence["chat_name"] = name
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
@@ -673,24 +660,16 @@ func (d Deps) handleMemoryImagesChats(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "A_Memorix 服务未接线: image_memory/list_chats")
 		return
 	}
-	rows, _ := payload["items"].([]any)
+	rows, _ := payload["items"].([]map[string]any)
 	chatIDs := make([]string, 0, len(rows))
-	for _, raw := range rows {
-		row, _ := raw.(map[string]any)
-		if row == nil {
-			continue
-		}
+	for _, row := range rows {
 		if chatID := anyTrimmed(row["chat_id"]); chatID != "" {
 			chatIDs = append(chatIDs, chatID)
 		}
 	}
 	names := d.memorySourceChatNames(r.Context(), chatIDs)
 	items := make([]map[string]any, 0, len(rows))
-	for _, raw := range rows {
-		row, _ := raw.(map[string]any)
-		if row == nil {
-			continue
-		}
+	for _, row := range rows {
 		chatID := anyTrimmed(row["chat_id"])
 		if chatID == "" {
 			continue
@@ -883,14 +862,12 @@ func (d Deps) handleMemoryImageSearch(w http.ResponseWriter, r *http.Request) {
 
 // decorateMemoryImageSearchHits 为命中项的每条出现补 chat_name，对齐 Python 搜索返回
 func (d Deps) decorateMemoryImageSearchHits(ctx context.Context, result map[string]any) {
-	hits, _ := result["hits"].([]any)
+	hits, _ := result["hits"].([]map[string]any)
 	var sessionIDs []string
 	seen := map[string]struct{}{}
-	for _, rawHit := range hits {
-		hit, _ := rawHit.(map[string]any)
-		occurrences, _ := hit["occurrences"].([]any)
-		for _, rawOccurrence := range occurrences {
-			occurrence, _ := rawOccurrence.(map[string]any)
+	for _, hit := range hits {
+		occurrences, _ := hit["occurrences"].([]map[string]any)
+		for _, occurrence := range occurrences {
 			sessionID := anyTrimmed(occurrence["chat_id"])
 			if sessionID == "" {
 				continue
@@ -906,11 +883,9 @@ func (d Deps) decorateMemoryImageSearchHits(ctx context.Context, result map[stri
 	if err != nil {
 		return
 	}
-	for _, rawHit := range hits {
-		hit, _ := rawHit.(map[string]any)
-		occurrences, _ := hit["occurrences"].([]any)
-		for _, rawOccurrence := range occurrences {
-			occurrence, _ := rawOccurrence.(map[string]any)
+	for _, hit := range hits {
+		occurrences, _ := hit["occurrences"].([]map[string]any)
+		for _, occurrence := range occurrences {
 			sessionID := anyTrimmed(occurrence["chat_id"])
 			if name, exists := names[sessionID]; exists && name != "" {
 				occurrence["chat_name"] = name
