@@ -984,9 +984,10 @@ func memoryTimelineEpisodes(chatID string, timeStart, timeEnd *float64, accepted
 	if !memoryTimelineAccept(accepted, "episode") {
 		return nil
 	}
+	sources := append(memoryTimelineSourcesForChat(chatID), chatID)
 	sql := `SELECT episode_id, title, summary, source, paragraph_count, event_time_start, event_time_end,
-		created_at, updated_at FROM episodes WHERE source = ?`
-	params := []any{chatID}
+		created_at, updated_at FROM episodes WHERE source IN (` + memoryPlaceholders(len(sources)) + `)`
+	params := memoryAnyParams(sources)
 	sql, params = memoryTimelineTimeClause(sql, "COALESCE(updated_at, event_time_end, created_at)", timeStart, timeEnd, params)
 	sql += " ORDER BY COALESCE(updated_at, event_time_end, created_at, 0) DESC LIMIT ?"
 	params = append(params, limit)
