@@ -135,14 +135,12 @@ func (s *TopicImportanceSolver) buildLiteralMatcher(nodeNames []string, nodeDF [
 		}
 		buckets[alias] = bucket
 	}
-	matcher := newTopicAhoCorasick()
-	patterns := make(map[string][]int, len(buckets))
-	for pattern, indices := range buckets {
-		matcher.addPattern(pattern)
-		patterns[pattern] = indices
+	patterns := make([]string, 0, len(buckets))
+	for pattern := range buckets {
+		patterns = append(patterns, pattern)
 	}
-	matcher.build()
-	return matcher, patterns
+	sort.Strings(patterns)
+	return newTopicAhoCorasick(patterns), buckets
 }
 
 func (s *TopicImportanceSolver) BuildIndex(paragraphVectorStore, graphVectorStore TopicGraphVectorStore, snapshot GraphSnapshot, metadata TopicGraphMetadataStore, cacheKey topicIndexKey, previousFullBuilds int) (*TopicImportanceIndex, error) {
