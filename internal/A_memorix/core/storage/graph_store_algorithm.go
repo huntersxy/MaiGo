@@ -3,6 +3,7 @@ package storage
 // A_memorix 图算法，对齐 Python graph_store.py 的 PageRank、衰减与关系哈希维护
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -17,14 +18,17 @@ type prCSRTransition struct {
 	weights []float32
 }
 
-func (g *GraphStore) ensurePageRankTransition() *prCSRTransition {
+func (g *GraphStore) ensurePageRankTransition(ctx context.Context) (*prCSRTransition, error) {
 	n := len(g.nodes)
 	if g.prTransition != nil && g.prTransitionRev == g.graphRevision && !g.adjacencyDirty && g.prTransition.n == n {
-		return g.prTransition
+		return g.prTransition, nil
 	}
 	adjacency := g.adjacency
 	outDegreesInv := make([]float32, n)
 	for idx := 0; idx < n; idx++ {
+		if idx&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if idx < adjacency.size {
 			if degree := adjacency.sumRow(idx); degree != 0 {
 				outDegreesInv[idx] = 1.0 / degree
@@ -34,6 +38,9 @@ func (g *GraphStore) ensurePageRankTransition() *prCSRTransition {
 	counts := make([]int32, n)
 	totalNNZ := 0
 	for source := 0; source < adjacency.size; source++ {
+		if source&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		for _, entry := range adjacency.rows[source] {
 			if int(entry.col) >= n {
 				continue
@@ -51,6 +58,9 @@ func (g *GraphStore) ensurePageRankTransition() *prCSRTransition {
 	cursor := make([]int32, n)
 	copy(cursor, indptr[:n])
 	for source := 0; source < adjacency.size; source++ {
+		if source&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		inv := outDegreesInv[source]
 		for _, entry := range adjacency.rows[source] {
 			target := int(entry.col)
@@ -63,6 +73,9 @@ func (g *GraphStore) ensurePageRankTransition() *prCSRTransition {
 			weights[pos] = entry.weight * inv
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	g.prTransition = &prCSRTransition{
 		n:       n,
 		indptr:  indptr,
@@ -70,17 +83,29 @@ func (g *GraphStore) ensurePageRankTransition() *prCSRTransition {
 		weights: weights,
 	}
 	g.prTransitionRev = g.graphRevision
-	return g.prTransition
+	return g.prTransition, nil
 }
 
 // ComputePageRank 计算个性化 PageRank，参数与 Python 版本一一对应
 func (g *GraphStore) ComputePageRank(personalization map[string]float64, alpha float64, maxIter int, tol float64) map[string]float64 {
+	scores, _ := g.ComputePageRankContext(context.Background(), personalization, alpha, maxIter, tol)
+	return scores
+}
+
+// ComputePageRankContext 使用相同的迭代与收敛标准，允许调用方取消。
+func (g *GraphStore) ComputePageRankContext(ctx context.Context, personalization map[string]float64, alpha float64, maxIter int, tol float64) (map[string]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if g.adjacency == nil || len(g.nodes) == 0 {
 		zap.L().Warn("图为空，无法计算PageRank")
-		return map[string]float64{}
+		return map[string]float64{}, nil
 	}
 	n := len(g.nodes)
-	tr := g.ensurePageRankTransition()
+	tr, err := g.ensurePageRankTransition(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	p := make([]float64, n)
 	if personalization == nil {
@@ -131,6 +156,9 @@ func (g *GraphStore) ComputePageRank(personalization map[string]float64, alpha f
 	for iteration := 0; iteration < maxIter; iteration++ {
 		var currentSum float64
 		for target := 0; target < n; target++ {
+			if target&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			var total float64
 			start, end := indptr[target], indptr[target+1]
 			for pos := start; pos < end; pos++ {
@@ -163,9 +191,15 @@ func (g *GraphStore) ComputePageRank(personalization map[string]float64, alpha f
 
 	result := make(map[string]float64, n)
 	for idx, name := range g.nodes {
+		if idx&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		result[name] = p[idx]
 	}
-	return result
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // GetSaliencyScores 获取节点显著性得分，未脏时复用缓存
