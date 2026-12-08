@@ -18,16 +18,9 @@ func ImageComponentPayload(component ImageComponent) (string, string, bool) {
 		return "", "", false
 	}
 	if strings.HasPrefix(ref, DeferredMediaMarkerPrefix) {
-		raw, ok := media.ReadDeferredImage(ref)
+		raw, mime, ok := DeferredImageComponentPayload(component)
 		if !ok {
 			return "", "", false
-		}
-		mime := normalizeImageMIME(strings.TrimSpace(component.Format))
-		if !strings.HasPrefix(mime, "image/") {
-			mime = strings.TrimSpace(http.DetectContentType(raw))
-		}
-		if !strings.HasPrefix(mime, "image/") {
-			mime = "image/png"
 		}
 		return base64.StdEncoding.EncodeToString(raw), mime, true
 	}
@@ -77,6 +70,26 @@ func ImageComponentPayload(component ImageComponent) (string, string, bool) {
 		return "", "", false
 	}
 	return base64.StdEncoding.EncodeToString(raw), mime, true
+}
+
+// DeferredImageComponentPayload 读取磁盘图片，保留组件原始 MIME 的回退规则。
+func DeferredImageComponentPayload(component ImageComponent) ([]byte, string, bool) {
+	ref := strings.TrimSpace(component.MediaRef)
+	if !strings.HasPrefix(ref, DeferredMediaMarkerPrefix) {
+		return nil, "", false
+	}
+	raw, ok := media.ReadDeferredImage(ref)
+	if !ok {
+		return nil, "", false
+	}
+	mime := normalizeImageMIME(component.Format)
+	if !strings.HasPrefix(mime, "image/") {
+		mime = http.DetectContentType(raw)
+	}
+	if !strings.HasPrefix(mime, "image/") {
+		mime = "image/png"
+	}
+	return raw, mime, true
 }
 
 const (
