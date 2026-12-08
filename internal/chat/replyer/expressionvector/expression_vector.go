@@ -25,6 +25,7 @@ type ExpressionVectorHit struct {
 	Score   float32
 	Vector  []float32
 	invNorm float32
+	tq4     *expressionTQ4Code
 }
 
 // ExpressionVectorStore 表达方式向量索引；默认进程内内存实现，后续可换持久化/FAISS
@@ -91,10 +92,11 @@ type memoryVectorEntry struct {
 	count      int
 	invNorm    float32
 	checked    bool
+	tq4        *expressionTQ4Code
 }
 
-func newMemoryVectorEntry(meta ExpressionVectorMetadata, vec []float32) memoryVectorEntry {
-	return memoryVectorEntry{
+func (s *InMemoryExpressionVectorStore) newMemoryVectorEntry(meta ExpressionVectorMetadata, vec []float32, scratch []float32) memoryVectorEntry {
+	entry := memoryVectorEntry{
 		sessionID:  strings.TrimSpace(meta.SessionID),
 		situation:  strings.TrimSpace(meta.Situation),
 		style:      strings.TrimSpace(meta.Style),
@@ -104,6 +106,10 @@ func newMemoryVectorEntry(meta ExpressionVectorMetadata, vec []float32) memoryVe
 		invNorm:    vectorInvNorm(vec),
 		checked:    meta.Checked,
 	}
+	if s.useTQ4 {
+		entry.tq4 = encodeExpressionTQ4(vec, entry.invNorm, scratch)
+	}
+	return entry
 }
 
 // InMemoryExpressionVectorStore 基于 float32 余弦相似度的内存索引
@@ -113,6 +119,7 @@ type InMemoryExpressionVectorStore struct {
 	clusterMu    sync.Mutex
 	clusterState *expressionVectorClusterState
 	clusterDirty bool
+	useTQ4       bool // immutable after construction
 }
 
 // NewInMemoryExpressionVectorStore 创建空索引
@@ -128,11 +135,7 @@ func (s *InMemoryExpressionVectorStore) Upsert(id uint, sessionID string, vector
 		return
 	}
 	vec := append([]float32(nil), vector...)
-	entry := memoryVectorEntry{
-		sessionID: strings.TrimSpace(sessionID),
-		vector:    vec,
-		invNorm:   vectorInvNorm(vec),
-	}
+	entry := s.newMemoryVectorEntry(ExpressionVectorMetadata{SessionID: sessionID}, vec, nil)
 	s.mu.Lock()
 	s.entries[id] = entry
 	s.mu.Unlock()
@@ -145,7 +148,7 @@ func (s *InMemoryExpressionVectorStore) UpsertExpression(meta ExpressionVectorMe
 		return
 	}
 	vec := append([]float32(nil), vector...)
-	entry := newMemoryVectorEntry(meta, vec)
+	entry := s.newMemoryVectorEntry(meta, vec, nil)
 	s.mu.Lock()
 	s.entries[meta.ID] = entry
 	s.mu.Unlock()
@@ -163,14 +166,18 @@ func (s *InMemoryExpressionVectorStore) UpsertMany(batch []ExpressionBackfillSuc
 	}
 	staged := make([]stagedEntry, 0, len(batch))
 	samples := make([]expressionVectorClusterSample, 0, len(batch))
+	var scratch []float32
 	for _, item := range batch {
 		if item.Meta.ID == 0 || len(item.Vector) == 0 {
 			continue
 		}
 		vec := append([]float32(nil), item.Vector...)
+		if s.useTQ4 && supportsExpressionTQ4(len(vec)) && len(scratch) < len(vec) {
+			scratch = make([]float32, len(vec))
+		}
 		staged = append(staged, stagedEntry{
 			id:    item.Meta.ID,
-			entry: newMemoryVectorEntry(item.Meta, vec),
+			entry: s.newMemoryVectorEntry(item.Meta, vec, scratch),
 		})
 		samples = append(samples, expressionVectorClusterSample{id: item.Meta.ID, vector: vec})
 	}
@@ -258,20 +265,19 @@ func (s *InMemoryExpressionVectorStore) Replace(items []persistentExpressionVect
 		return
 	}
 	entries := make(map[uint]memoryVectorEntry, len(items))
+	var scratch []float32
 	for _, item := range items {
 		if item.ID == 0 || len(item.Vector) == 0 {
 			continue
 		}
-		entries[item.ID] = memoryVectorEntry{
-			sessionID:  strings.TrimSpace(item.SessionID),
-			situation:  strings.TrimSpace(item.Situation),
-			style:      strings.TrimSpace(item.Style),
-			modifiedBy: strings.TrimSpace(item.ModifiedBy),
-			vector:     item.Vector,
-			count:      item.Count,
-			invNorm:    vectorInvNorm(item.Vector),
-			checked:    item.Checked,
+		if s.useTQ4 && supportsExpressionTQ4(len(item.Vector)) && len(scratch) < len(item.Vector) {
+			scratch = make([]float32, len(item.Vector))
 		}
+		meta := ExpressionVectorMetadata{
+			SessionID: item.SessionID, Situation: item.Situation, Style: item.Style,
+			ModifiedBy: item.ModifiedBy, Count: item.Count, Checked: item.Checked,
+		}
+		entries[item.ID] = s.newMemoryVectorEntry(meta, item.Vector, scratch)
 	}
 	s.mu.Lock()
 	s.entries = entries
@@ -706,7 +712,7 @@ func selectExpressionsByVector(
 	if persistent, ok := store.(*PersistentExpressionVectorStore); ok {
 		persistent.vectorViews.RLock()
 		defer persistent.vectorViews.RUnlock()
-		hits = persistent.mem.ClusterScored(queryVec, filter, expressionVectorClusterPoolSize, pool)
+		hits = persistent.mem.clusterScored(queryVec, filter, expressionVectorClusterPoolSize, pool, persistent.mem.useTQ4)
 	} else if clusterStore, ok := store.(ExpressionVectorClusterStore); ok {
 		hits = clusterStore.ClusterScored(queryVec, filter, expressionVectorClusterPoolSize, pool)
 	} else {

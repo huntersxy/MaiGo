@@ -68,6 +68,10 @@ type expressionVectorClusterSample struct {
 // ClusterScored 对齐 expression_vector_index.select_candidates 的聚类召回与加权打分
 // 先按簇中心相似度选簇，再按 item/cluster 加权分数排序，MMR 由调用方执行
 func (s *InMemoryExpressionVectorStore) ClusterScored(query []float32, filter ExpressionVectorFilter, clusterPoolSize, limit int) []ExpressionVectorHit {
+	return s.clusterScored(query, filter, clusterPoolSize, limit, false)
+}
+
+func (s *InMemoryExpressionVectorStore) clusterScored(query []float32, filter ExpressionVectorFilter, clusterPoolSize, limit int, useTQ4 bool) []ExpressionVectorHit {
 	if s == nil || len(query) == 0 {
 		return nil
 	}
@@ -77,6 +81,10 @@ func (s *InMemoryExpressionVectorStore) ClusterScored(query []float32, filter Ex
 	}
 	unitQuery := scaleVector(query, queryInvNorm)
 	sessionFilter := newExpressionVectorSessionFilter(filter)
+	var tqQuery expressionTQ4QueryParts
+	if useTQ4 {
+		tqQuery = expressionTQ4Query(unitQuery)
+	}
 
 	s.clusterMu.Lock()
 	var state *expressionVectorClusterState
@@ -162,7 +170,11 @@ func (s *InMemoryExpressionVectorStore) ClusterScored(query []float32, filter Ex
 			}
 			clusterMatched++
 			itemSimilarity := float32(0)
-			if entry.invNorm != 0 {
+			var tq4 *expressionTQ4Code
+			if tqQuery.even != nil && entry.tq4 != nil {
+				tq4 = entry.tq4
+				itemSimilarity = tq4.score(tqQuery)
+			} else if entry.invNorm != 0 {
 				itemSimilarity = dotProduct(entry.vector, unitQuery) * entry.invNorm
 			}
 			score := itemSimilarity*expressionVectorItemWeight + clusterScoreWeighted
@@ -171,6 +183,7 @@ func (s *InMemoryExpressionVectorStore) ClusterScored(query []float32, filter Ex
 				Score:   score,
 				Vector:  entry.vector,
 				invNorm: entry.invNorm,
+				tq4:     tq4,
 			})
 		}
 		if clusterMatched == 0 {
