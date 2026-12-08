@@ -10,3 +10,7 @@
 - **HTML 渲染**：Go 通过 CDP 驱动 Chromium，浏览器内执行上游同版本的 Playwright 选择器。自动下载和复用沿用上游的 Chromium 构建及缓存路径。Alpine 镜像提供系统 Chromium；其他宿主可使用系统浏览器、配置现有调试端点或启用托管下载。
 - **配置文件回写**：Go 的 TOML 编码器不保留原文件注释与列对齐；Python 使用 tomlkit 保留。字段值、校验与事务语义一致。
 - **Dashboard 版本检查**：宿主启动仍解析原版 dashboard 构建目录；Go 不读取 Python 包元数据做前后端版本兼容提示。
+
+## A_Memorix 存储
+
+A_Memorix 的 SQLite 事务在 Go 中独占一条池连接。事务内调用其他存储方法时显式传递 `tx.Conn()`，嵌套事务在原连接上使用保存点；普通调用仍从池中取连接。这对应 Python 按线程复用事务连接的行为。
