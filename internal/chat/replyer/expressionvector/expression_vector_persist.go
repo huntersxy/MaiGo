@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,6 +147,7 @@ func NewPersistentExpressionVectorStore(path string) (*PersistentExpressionVecto
 		profiles:          make(map[string]*expressionVectorProfileState),
 		embeddingFailures: make(map[uint]persistentEmbeddingFailure),
 	}
+	store.mem.useTQ4 = strings.TrimSpace(os.Getenv("MAIGO_EXPRESSION_TURBOQUANT")) != "0"
 	if path != "" {
 		if err := store.Load(); err != nil {
 			return nil, err

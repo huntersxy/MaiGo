@@ -71,6 +71,7 @@ Platform IO 中的插件网关驱动负责路由与投递，插件宿主管理�
 
 ## 算法参考文献
 
+- **表达方式召回：TurboQuant 4-bit MSE（实验）**。Amir Zandieh 等，[*TurboQuant: Online Vector Quantization with Near-optimal Distortion Rate*](https://arxiv.org/abs/2504.19874)，2025。[MaiGo 实现](./internal/chat/replyer/expressionvector/expression_vector_turboquant.go)以分块随机 Walsh–Hadamard 变换近似论文的随机旋转，使用 16 级标量量化直接估算相似度，不使用 QJL。持久化表达索引默认启用；设置环境变量 `MAIGO_EXPRESSION_TURBOQUANT=0` 并重启即可恢复 FP32，无需迁移索引。
 - **表达方式召回：最大边际相关性（MMR）**。Jaime Carbonell、Jade Goldstein，[*The Use of MMR, Diversity-Based Reranking for Reordering Documents and Producing Summaries*](https://doi.org/10.1145/290941.291025)，SIGIR 1998。[MaiGo 实现](./internal/chat/replyer/expressionvector/expression_vector_mmr.go)用 MMR 对候选表达去冗余，并通过延迟计算相似度惩罚保持逐轮选择结果（[#38](https://github.com/huntersxy/MaiGo/pull/38)）。
 - **A_Memorix 主题图：Aho–Corasick 多模式匹配**。Alfred V. Aho、Margaret J. Corasick，[*Efficient String Matching: An Aid to Bibliographic Search*](https://doi.org/10.1145/360825.360855)，CACM 1975。[MaiGo 实现](./internal/A_memorix/core/retrieval/topic_graph_aho.go)用连续数组存储自动机的转移和输出（[#37](https://github.com/huntersxy/MaiGo/pull/37)）。
 - **A_Memorix 图检索：个性化 PageRank（PPR）**。Glen Jeh、Jennifer Widom，[*Scaling Personalized Web Search*](https://doi.org/10.1145/775152.775191)，WWW 2003。[MaiGo 实现](./internal/A_memorix/core/retrieval/pagerank.go)以查询实体为种子，用幂迭代计算图相关性。排队和求解共用超时预算（[#40](https://github.com/huntersxy/MaiGo/pull/40)），不改变求解方法。
