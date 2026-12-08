@@ -22,7 +22,6 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 	if r.graphStore == nil || r.ppr == nil {
 		return results
 	}
-	_ = ctx
 	entities := r.extractEntities(query)
 	if len(entities) == 0 {
 		zap.L().Debug("未识别到实体，跳过PPR重排序")
@@ -33,11 +32,11 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 		timeoutSeconds = 1.5
 	}
 	timeoutSeconds = math.Max(0.1, timeoutSeconds)
-	pprScores, err := r.getCachedPPRScores(entities, time.Duration(timeoutSeconds*float64(time.Second)))
+	pprScores, err := r.getCachedPPRScores(ctx, entities, time.Duration(timeoutSeconds*float64(time.Second)))
 	if err != nil {
 		if errors.Is(err, errPPRTimeout) {
 			zap.L().Warn(fmt.Sprintf("metric.ppr_timeout_skip_count=1 timeout_s=%v entities=%d", timeoutSeconds, len(entities)))
-		} else {
+		} else if !errors.Is(err, context.Canceled) {
 			zap.L().Warn(fmt.Sprintf("PPR 重排序失败，回退原排序: %v", err))
 		}
 		return results
@@ -104,12 +103,23 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 }
 
 // getCachedPPRScores 对齐 _get_cached_ppr_scores：短缓存加信号量限流
-func (r *DualPathRetriever) getCachedPPRScores(entities map[string]float64, timeout time.Duration) (map[string]float64, error) {
+func (r *DualPathRetriever) getCachedPPRScores(parent context.Context, entities map[string]float64, timeout time.Duration) (map[string]float64, error) {
+	ctx, cancel := context.WithTimeoutCause(parent, timeout, errPPRTimeout)
+	defer cancel()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
 	key := r.buildPPRCacheKey(entities)
 	if scores, ok := r.loadPPRCache(key); ok {
 		return scores, nil
 	}
-	r.acquirePPRSemaphore()
+	if err := r.acquirePPRSemaphore(ctx); err != nil {
+		return nil, err
+	}
+	if err := context.Cause(ctx); err != nil {
+		r.releasePPRSemaphore()
+		return nil, err
+	}
 	if scores, ok := r.loadPPRCache(key); ok {
 		r.releasePPRSemaphore()
 		return scores, nil
@@ -122,29 +132,35 @@ func (r *DualPathRetriever) getCachedPPRScores(entities map[string]float64, time
 	resultCh := make(chan pprComputeResult, 1)
 	go func() {
 		defer r.releasePPRSemaphore()
-		scores, err := r.computePPRScores(entities)
+		scores, err := r.computePPRScores(ctx, entities)
 		resultCh <- pprComputeResult{Scores: scores, Err: err}
 	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	select {
 	case result := <-resultCh:
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
 		if result.Err != nil {
 			return nil, result.Err
 		}
 		r.storePPRCacheEntry(key, result.Scores)
 		return result.Scores, nil
-	case <-timer.C:
-		return nil, errPPRTimeout
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
 	}
 }
 
 // acquirePPRSemaphore 获取 PPR 并发令牌
-func (r *DualPathRetriever) acquirePPRSemaphore() {
+func (r *DualPathRetriever) acquirePPRSemaphore(ctx context.Context) error {
 	if r.pprSemaphore == nil {
-		return
+		return nil
 	}
-	r.pprSemaphore <- struct{}{}
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case r.pprSemaphore <- struct{}{}:
+		return nil
+	}
 }
 
 // releasePPRSemaphore 释放 PPR 并发令牌
@@ -203,18 +219,21 @@ func (r *DualPathRetriever) storePPRCacheEntry(key pprCacheKey, scores map[strin
 }
 
 // computePPRScores 对齐 _compute_ppr_scores：优先本地子图，空结果回退全局
-func (r *DualPathRetriever) computePPRScores(entities map[string]float64) (map[string]float64, error) {
+func (r *DualPathRetriever) computePPRScores(ctx context.Context, entities map[string]float64) (map[string]float64, error) {
 	if r.ppr == nil {
 		return map[string]float64{}, nil
 	}
 	if r.shouldUseLocalPPR() {
-		scores := r.computeLocalPPRScores(entities)
+		scores, err := r.computeLocalPPRScores(ctx, entities)
+		if err != nil {
+			return nil, err
+		}
 		if len(scores) > 0 {
 			return scores, nil
 		}
 	}
 	normalize := true
-	scores, err := r.ppr.Compute(entities, nil, nil, &normalize)
+	scores, err := r.ppr.ComputeContext(ctx, entities, nil, nil, &normalize)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +268,7 @@ func (r *DualPathRetriever) resolvePPRSeedNodes(entities map[string]float64) map
 }
 
 // collectLocalPPRNodes 对齐 _collect_local_ppr_nodes：按跳跃上限做 BFS
-func (r *DualPathRetriever) collectLocalPPRNodes(seeds map[string]float64) []string {
+func (r *DualPathRetriever) collectLocalPPRNodes(ctx context.Context, seeds map[string]float64) []string {
 	maxNodes := r.config.PPRLocalMaxNodes
 	maxHops := r.config.PPRLocalHops
 	orderedNodes := []string{}
@@ -271,6 +290,9 @@ func (r *DualPathRetriever) collectLocalPPRNodes(seeds map[string]float64) []str
 	}
 
 	for len(queue) > 0 && len(seen) < maxNodes {
+		if ctx.Err() != nil {
+			return nil
+		}
 		current := queue[0]
 		queue = queue[1:]
 		if _, exists := seen[current.Node]; exists {
@@ -283,7 +305,10 @@ func (r *DualPathRetriever) collectLocalPPRNodes(seeds map[string]float64) []str
 		}
 		neighbors := append([]string{}, r.graphStore.GetNeighbors(current.Node)...)
 		neighbors = append(neighbors, r.graphStore.GetInNeighbors(current.Node)...)
-		for _, neighbor := range neighbors {
+		for i, neighbor := range neighbors {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil
+			}
 			if _, exists := seen[neighbor]; exists {
 				continue
 			}
@@ -296,14 +321,17 @@ func (r *DualPathRetriever) collectLocalPPRNodes(seeds map[string]float64) []str
 }
 
 // computeLocalPPRScores 对齐 _compute_local_ppr_scores：在局部子图上迭代
-func (r *DualPathRetriever) computeLocalPPRScores(entities map[string]float64) map[string]float64 {
+func (r *DualPathRetriever) computeLocalPPRScores(ctx context.Context, entities map[string]float64) (map[string]float64, error) {
 	seeds := r.resolvePPRSeedNodes(entities)
 	if len(seeds) == 0 {
-		return map[string]float64{}
+		return map[string]float64{}, nil
 	}
-	nodes := r.collectLocalPPRNodes(seeds)
+	nodes := r.collectLocalPPRNodes(ctx, seeds)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(nodes) == 0 {
-		return map[string]float64{}
+		return map[string]float64{}, nil
 	}
 	nodeCount := len(nodes)
 	nodeToLocalIndex := make(map[string]int, nodeCount)
@@ -315,10 +343,16 @@ func (r *DualPathRetriever) computeLocalPPRScores(entities map[string]float64) m
 	targets := make([]int32, 0, nodeCount*4)
 	weights := make([]float64, 0, nodeCount*4)
 	for sourceIndex, node := range nodes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		indptr[sourceIndex] = int32(len(targets))
 		edgeStart := len(targets)
 		totalEdgeWeight := 0.0
-		for _, neighbor := range r.graphStore.GetWeightedNeighbors(node) {
+		for i, neighbor := range r.graphStore.GetWeightedNeighbors(node) {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			targetIndex, exists := nodeToLocalIndex[neighbor.Node]
 			if !exists || neighbor.Weight <= 0.0 {
 				continue
@@ -343,7 +377,7 @@ func (r *DualPathRetriever) computeLocalPPRScores(entities map[string]float64) m
 		totalSeedWeight += seeds[node]
 	}
 	if totalSeedWeight <= 0.0 {
-		return map[string]float64{}
+		return map[string]float64{}, nil
 	}
 	personalization := make([]float64, nodeCount)
 	for index, node := range nodes {
@@ -359,6 +393,9 @@ func (r *DualPathRetriever) computeLocalPPRScores(entities map[string]float64) m
 	minIterations := r.ppr.config.MinIterations
 
 	for iteration := 0; iteration < maxIterations; iteration++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for index := range nextScores {
 			nextScores[index] = 0.0
 		}
@@ -407,7 +444,10 @@ func (r *DualPathRetriever) computeLocalPPRScores(entities map[string]float64) m
 	for index, node := range nodes {
 		output[node] = scores[index]
 	}
-	return output
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return output, nil
 }
 
 // buildPPRCacheKey 对齐 _build_ppr_cache_key
