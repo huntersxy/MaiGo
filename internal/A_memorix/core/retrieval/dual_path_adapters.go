@@ -87,6 +87,11 @@ func (a *storageGraphAdapter) ComputePagerank(personalization map[string]float64
 	return a.store.ComputePageRank(personalization, alpha, maxIter, tol), nil
 }
 
+// ComputePagerankContext 将取消信号传入图存储。
+func (a *storageGraphAdapter) ComputePagerankContext(ctx context.Context, personalization map[string]float64, alpha float64, maxIter int, tol float64) (map[string]float64, error) {
+	return a.store.ComputePageRankContext(ctx, personalization, alpha, maxIter, tol)
+}
+
 // GetNeighbors 返回出邻居
 func (a *storageGraphAdapter) GetNeighbors(node string) []string { return a.store.GetNeighbors(node) }
 

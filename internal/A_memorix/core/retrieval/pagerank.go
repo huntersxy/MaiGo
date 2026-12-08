@@ -4,6 +4,7 @@ package retrieval
 // 真正的图迭代由 GraphStore.ComputePagerank 完成，这里负责配置、归一化、统计与查询实体匹配
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -101,6 +102,14 @@ func (p *PersonalizedPageRank) SetMatcherFactory(factory func() QueryEntityMatch
 
 // Compute 对齐 compute；nil 覆盖值表示使用配置
 func (p *PersonalizedPageRank) Compute(personalization map[string]float64, alpha *float64, maxIter *int, normalize *bool) (map[string]float64, error) {
+	return p.ComputeContext(context.Background(), personalization, alpha, maxIter, normalize)
+}
+
+// ComputeContext 计算 PPR，在图存储支持时将取消信号传入迭代器。
+func (p *PersonalizedPageRank) ComputeContext(ctx context.Context, personalization map[string]float64, alpha *float64, maxIter *int, normalize *bool) (map[string]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	usedAlpha := p.config.Alpha
 	if alpha != nil {
 		usedAlpha = *alpha
@@ -113,7 +122,15 @@ func (p *PersonalizedPageRank) Compute(personalization map[string]float64, alpha
 	if normalize != nil {
 		usedNormalize = *normalize
 	}
-	scores, err := p.graphStore.ComputePagerank(personalization, usedAlpha, usedMaxIter, p.config.Tol)
+	var scores map[string]float64
+	var err error
+	if graph, ok := p.graphStore.(interface {
+		ComputePagerankContext(context.Context, map[string]float64, float64, int, float64) (map[string]float64, error)
+	}); ok {
+		scores, err = graph.ComputePagerankContext(ctx, personalization, usedAlpha, usedMaxIter, p.config.Tol)
+	} else {
+		scores, err = p.graphStore.ComputePagerank(personalization, usedAlpha, usedMaxIter, p.config.Tol)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +146,9 @@ func (p *PersonalizedPageRank) Compute(personalization map[string]float64, alpha
 			}
 			scores = normalized
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	p.statsMu.Lock()
 	p.totalComputations++
