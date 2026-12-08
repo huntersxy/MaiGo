@@ -239,6 +239,20 @@ func TranscodeContextImage(base64Data string, maxSide int) (string, string, bool
 	return encoded.Base64, mimeTypeForImageFormat(encoded.Format), true
 }
 
+// TranscodeContextImageBytes 对原始图片转码，避免先将原图编码为 Base64。
+func TranscodeContextImageBytes(raw []byte, maxSide int) (string, string, bool) {
+	key := cacheKey(raw, maxSide)
+	if cached, ok := loadTranscodedImage(key); ok {
+		return cached.Base64, mimeTypeForImageFormat(cached.Format), true
+	}
+	result, ok := encodeImageForContextDirect(raw, maxSide)
+	if !ok {
+		return "", "", false
+	}
+	storeTranscodedImage(key, result)
+	return result.Base64, mimeTypeForImageFormat(result.Format), true
+}
+
 // transcodeImage 按 base64 内容或延迟媒体路径编码单张图片
 func transcodeImage(base64Data string, maxSide int) (RequestImage, bool) {
 	if base64Data == "" {
