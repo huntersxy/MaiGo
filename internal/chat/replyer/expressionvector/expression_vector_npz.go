@@ -153,17 +153,13 @@ func readExpressionVectorNPZ(path string) (map[string]expressionVectorArray, err
 		if err != nil {
 			return nil, err
 		}
-		raw, readErr := io.ReadAll(handle)
+		array, err := decodeExpressionVectorNPY(handle, file.UncompressedSize64)
 		closeErr := handle.Close()
-		if readErr != nil {
-			return nil, readErr
+		if err != nil {
+			return nil, fmt.Errorf("表达向量索引数组 %s 解析失败: %w", key, err)
 		}
 		if closeErr != nil {
 			return nil, closeErr
-		}
-		array, err := decodeExpressionVectorNPY(raw)
-		if err != nil {
-			return nil, fmt.Errorf("表达向量索引数组 %s 解析失败: %w", key, err)
 		}
 		arrays[key] = array
 	}
@@ -207,30 +203,42 @@ func writeExpressionVectorNPY(writer io.Writer, array expressionVectorArray, buf
 	return err
 }
 
-func decodeExpressionVectorNPY(raw []byte) (expressionVectorArray, error) {
-	if len(raw) < 10 || string(raw[:6]) != expressionVectorNPYMagic {
+func decodeExpressionVectorNPY(reader io.Reader, size uint64) (expressionVectorArray, error) {
+	var prefix [12]byte
+	if size < 10 {
 		return expressionVectorArray{}, fmt.Errorf("不是合法的 npy 文件")
 	}
-	major := int(raw[6])
-	var headerLength int
-	var headerStart int
-	switch major {
+	if _, err := io.ReadFull(reader, prefix[:10]); err != nil {
+		return expressionVectorArray{}, err
+	}
+	if string(prefix[:6]) != expressionVectorNPYMagic {
+		return expressionVectorArray{}, fmt.Errorf("不是合法的 npy 文件")
+	}
+	headerStart := uint64(10)
+	var headerLength uint64
+	switch major := prefix[6]; major {
 	case 1:
-		headerLength = int(binary.LittleEndian.Uint16(raw[8:10]))
-		headerStart = 10
+		headerLength = uint64(binary.LittleEndian.Uint16(prefix[8:10]))
 	case 2, 3:
-		if len(raw) < 12 {
+		headerStart = 12
+		if size < headerStart {
 			return expressionVectorArray{}, fmt.Errorf("npy 头部长度不足")
 		}
-		headerLength = int(binary.LittleEndian.Uint32(raw[8:12]))
-		headerStart = 12
+		if _, err := io.ReadFull(reader, prefix[10:12]); err != nil {
+			return expressionVectorArray{}, err
+		}
+		headerLength = uint64(binary.LittleEndian.Uint32(prefix[8:12]))
 	default:
 		return expressionVectorArray{}, fmt.Errorf("不支持的 npy 版本: %d", major)
 	}
-	if headerLength <= 0 || headerLength > 1<<20 || headerStart+headerLength > len(raw) {
+	if headerLength == 0 || headerLength > 1<<20 || headerLength > size-headerStart {
 		return expressionVectorArray{}, fmt.Errorf("npy 头部长度异常: %d", headerLength)
 	}
-	header := string(raw[headerStart : headerStart+headerLength])
+	headerBytes := make([]byte, int(headerLength))
+	if _, err := io.ReadFull(reader, headerBytes); err != nil {
+		return expressionVectorArray{}, err
+	}
+	header := string(headerBytes)
 	descrMatch := npyDescrPattern.FindStringSubmatch(header)
 	if len(descrMatch) != 2 {
 		return expressionVectorArray{}, fmt.Errorf("npy 缺少 descr")
@@ -260,7 +268,6 @@ func decodeExpressionVectorNPY(raw []byte) (expressionVectorArray, error) {
 		return expressionVectorArray{}, fmt.Errorf("表达向量数组必须是二维: %v", dimensions)
 	}
 	rows, cols := dimensions[0], dimensions[1]
-	dataOffset := headerStart + headerLength
 	descr := descrMatch[1]
 	order := byte('<')
 	if len(descr) > 0 && (descr[0] == '<' || descr[0] == '>' || descr[0] == '|') {
@@ -281,28 +288,47 @@ func decodeExpressionVectorNPY(raw []byte) (expressionVectorArray, error) {
 	default:
 		return expressionVectorArray{}, fmt.Errorf("不支持的 npy dtype: %s", descr)
 	}
-	payloadSize := len(raw) - dataOffset
-	if (rows > 0 && (cols == 0 || cols > payloadSize/elementSize/rows)) || rows*cols*elementSize != payloadSize {
-		return expressionVectorArray{}, fmt.Errorf("npy 数据长度不匹配: shape=%dx%d data=%d", rows, cols, len(raw)-dataOffset)
+	payloadSize := size - headerStart - headerLength
+	if payloadSize > uint64(math.MaxInt) ||
+		(rows > 0 && (cols == 0 || uint64(cols) > payloadSize/uint64(elementSize)/uint64(rows))) ||
+		uint64(rows*cols)*uint64(elementSize) != payloadSize {
+		return expressionVectorArray{}, fmt.Errorf("npy 数据长度不匹配: shape=%dx%d data=%d", rows, cols, payloadSize)
 	}
-	total := rows * cols
-	slab := make([]float32, total)
-	payload := raw[dataOffset:]
-	if !isFloat64 {
-		for i := 0; i < total; i++ {
-			off := i * 4
-			slab[i] = math.Float32frombits(binary.LittleEndian.Uint32(payload[off : off+4]))
+	data := make([][]float32, 0, min(rows, 1024))
+	var buffer [32 << 10]byte
+	chunkElements := len(buffer) / elementSize
+	for len(data) < rows {
+		blockRows := min(rows-len(data), max(1, chunkElements/cols))
+		blockSize := blockRows * cols
+		slab := make([]float32, 0, min(blockSize, chunkElements))
+		// Allocate at most one chunk ahead of the bytes actually read.
+		for len(slab) < blockSize {
+			count := min(blockSize-len(slab), chunkElements)
+			chunk := buffer[:count*elementSize]
+			if _, err := io.ReadFull(reader, chunk); err != nil {
+				return expressionVectorArray{}, err
+			}
+			if isFloat64 {
+				for i := 0; i < count; i++ {
+					slab = append(slab, float32(math.Float64frombits(binary.LittleEndian.Uint64(chunk[8*i:]))))
+				}
+			} else {
+				for i := 0; i < count; i++ {
+					slab = append(slab, math.Float32frombits(binary.LittleEndian.Uint32(chunk[4*i:])))
+				}
+			}
 		}
-	} else {
-		for i := 0; i < total; i++ {
-			off := i * 8
-			slab[i] = float32(math.Float64frombits(binary.LittleEndian.Uint64(payload[off : off+8])))
+		for i := 0; i < blockRows; i++ {
+			start, end := i*cols, (i+1)*cols
+			data = append(data, slab[start:end:end])
 		}
 	}
-	data := make([][]float32, rows)
-	for index := 0; index < rows; index++ {
-		start := index * cols
-		data[index] = slab[start : start+cols : start+cols]
+	// Consume EOF to surface ZIP size/checksum errors even after a full read.
+	if _, err := io.ReadFull(reader, buffer[:1]); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("npy 数据超出声明长度")
+		}
+		return expressionVectorArray{}, err
 	}
 	return expressionVectorArray{rows: rows, cols: cols, data: data}, nil
 }
