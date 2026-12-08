@@ -362,7 +362,7 @@ func (s *InMemoryExpressionVectorStore) TopK(query []float32, filter ExpressionV
 	if k <= 0 {
 		return nil
 	}
-	hits := s.scored(query, filter, false)
+	hits := s.scored(query, filter, false, k)
 	if len(hits) > k {
 		hits = hits[:k]
 	}
@@ -375,10 +375,10 @@ func (s *InMemoryExpressionVectorStore) TopK(query []float32, filter ExpressionV
 
 // Scored 计算全部候选的余弦相似度并按分数降序返回，供向量候选池与 MMR 使用
 func (s *InMemoryExpressionVectorStore) Scored(query []float32, filter ExpressionVectorFilter) []ExpressionVectorHit {
-	return s.scored(query, filter, true)
+	return s.scored(query, filter, true, 0)
 }
 
-func (s *InMemoryExpressionVectorStore) scored(query []float32, filter ExpressionVectorFilter, includeVectors bool) []ExpressionVectorHit {
+func (s *InMemoryExpressionVectorStore) scored(query []float32, filter ExpressionVectorFilter, includeVectors bool, k int) []ExpressionVectorHit {
 	if s == nil || len(query) == 0 {
 		return nil
 	}
@@ -390,7 +390,12 @@ func (s *InMemoryExpressionVectorStore) scored(query []float32, filter Expressio
 	sessionFilter := newExpressionVectorSessionFilter(filter)
 
 	s.mu.RLock()
-	hits := make([]ExpressionVectorHit, 0, len(s.entries))
+	capacity := len(s.entries)
+	limited := k > 0 && k <= 64 && k < capacity
+	if limited {
+		capacity = k
+	}
+	hits := make([]ExpressionVectorHit, 0, capacity)
 	for id, entry := range s.entries {
 		if !expressionVectorAllowed(id, filter) {
 			continue
@@ -409,17 +414,39 @@ func (s *InMemoryExpressionVectorStore) scored(query []float32, filter Expressio
 		if includeVectors {
 			hit.Vector = entry.vector
 		}
-		hits = append(hits, hit)
+		if !limited {
+			hits = append(hits, hit)
+			continue
+		}
+		if math.IsNaN(float64(hit.Score)) {
+			s.mu.RUnlock()
+			return s.scored(query, filter, includeVectors, 0)
+		}
+		if len(hits) == capacity && !expressionVectorHitBefore(hit, hits[len(hits)-1]) {
+			continue
+		}
+		index := sort.Search(len(hits), func(i int) bool {
+			return expressionVectorHitBefore(hit, hits[i])
+		})
+		if len(hits) < capacity {
+			hits = append(hits, ExpressionVectorHit{})
+		}
+		copy(hits[index+1:], hits[index:])
+		hits[index] = hit
 	}
 	s.mu.RUnlock()
 
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
-		}
-		return hits[i].ID > hits[j].ID
-	})
+	if !limited {
+		sort.Slice(hits, func(i, j int) bool { return expressionVectorHitBefore(hits[i], hits[j]) })
+	}
 	return hits
+}
+
+func expressionVectorHitBefore(left, right ExpressionVectorHit) bool {
+	if left.Score != right.Score {
+		return left.Score > right.Score
+	}
+	return left.ID > right.ID
 }
 
 func expressionVectorAllowed(id uint, filter ExpressionVectorFilter) bool {
