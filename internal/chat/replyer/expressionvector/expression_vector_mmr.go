@@ -69,13 +69,12 @@ func selectExpressionHitsByEagerMMR(hits []ExpressionVectorHit, limit int, lambd
 		}
 		selected[best] = true
 		chosen = append(chosen, best)
-		bestVec := hits[best].Vector
 		bestInvNorm := invNorms[best]
 		for index := range hits {
 			if selected[index] {
 				continue
 			}
-			if similarity := expressionVectorCosineWithInvNorms(hits[index].Vector, invNorms[index], bestVec, bestInvNorm); similarity > penalties[index] {
+			if similarity := expressionVectorHitCosine(hits[index], invNorms[index], hits[best], bestInvNorm); similarity > penalties[index] {
 				penalties[index] = similarity
 			}
 			mmrScores[index] = lambda*relevance[index] - (1-lambda)*penalties[index]
@@ -125,7 +124,7 @@ func selectExpressionHitsByLazyMMR(hits []ExpressionVectorHit, limit int, lambda
 			hit := hits[head.index]
 			for _, index := range chosen[head.done:] {
 				other := hits[index]
-				similarity := expressionVectorCosineWithInvNorms(hit.Vector, float64(hit.invNorm), other.Vector, float64(other.invNorm))
+				similarity := expressionVectorHitCosine(hit, float64(hit.invNorm), other, float64(other.invNorm))
 				if similarity > head.penalty {
 					head.penalty = similarity
 				}
@@ -177,6 +176,13 @@ func sortSelectedExpressionHits(out []ExpressionVectorHit) {
 		}
 		return out[i].ID < out[j].ID
 	})
+}
+
+func expressionVectorHitCosine(a ExpressionVectorHit, invNormA float64, b ExpressionVectorHit, invNormB float64) float64 {
+	if a.tq4 != nil && b.tq4 != nil && len(a.tq4.packed) == len(b.tq4.packed) {
+		return a.tq4.cosine(b.tq4)
+	}
+	return expressionVectorCosineWithInvNorms(a.Vector, invNormA, b.Vector, invNormB)
 }
 
 func expressionVectorCosineWithInvNorms(a []float32, invNormA float64, b []float32, invNormB float64) float64 {
