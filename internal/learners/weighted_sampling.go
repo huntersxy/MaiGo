@@ -51,32 +51,43 @@ func WeightedSample[T any](population []T, k int, countOf func(T) int) []T {
 		countOf = func(T) int { return 1 }
 	}
 
-	pool := make([]T, len(population))
-	copy(pool, population)
+	indices := make([]int, len(population))
+	for i := range indices {
+		indices[i] = i
+	}
+	counts := make([]float64, len(indices))
 	selected := make([]T, 0, k)
-	for range min(k, len(pool)) {
-		counts := make([]int, len(pool))
-		for i, item := range pool {
-			counts[i] = countOf(item)
+	for range k {
+		var low, high float64
+		for i, index := range indices {
+			value := float64(max(countOf(population[index]), 0))
+			counts[i] = value
+			if i == 0 || value < low {
+				low = value
+			}
+			if i == 0 || value > high {
+				high = value
+			}
 		}
-		weights := ComputeExpressionWeights(counts)
+		span := high - low
+		weight := func(value float64) float64 {
+			if span == 0 {
+				return 1
+			}
+			return 1 + (value-low)/span*4
+		}
+		// Keep the accumulation and removal order of the weighted draw.
 		total := 0.0
-		for _, weight := range weights {
-			total += weight
-		}
-		if total <= 0 {
-			index := rand.IntN(len(pool))
-			selected = append(selected, pool[index])
-			pool = append(pool[:index], pool[index+1:]...)
-			continue
+		for _, count := range counts[:len(indices)] {
+			total += weight(count)
 		}
 		threshold := rand.Float64() * total
 		cumulative := 0.0
-		for index, weight := range weights {
-			cumulative += weight
+		for i, count := range counts[:len(indices)] {
+			cumulative += weight(count)
 			if threshold <= cumulative {
-				selected = append(selected, pool[index])
-				pool = append(pool[:index], pool[index+1:]...)
+				selected = append(selected, population[indices[i]])
+				indices = append(indices[:i], indices[i+1:]...)
 				break
 			}
 		}
