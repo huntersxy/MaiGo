@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -314,20 +315,38 @@ func maisakaItemMediaBlocks(item maisaka.ContextItem, assistant bool, maxImageSi
 }
 
 func maisakaMediaContentBlock(component maisaka.ImageComponent, assistant bool, maxSide int) *schema.ContentBlock {
-	encoded, mime, ok := maisaka.ImageComponentPayload(component)
+	encoded, mime, ok := maisakaTranscodeMedia(component, maxSide)
 	if !ok {
 		return nil
-	}
-	if maxSide > 0 {
-		if scaled, scaledMime, scaledOK := replyer.TranscodeContextImage(encoded, maxSide); scaledOK {
-			encoded = scaled
-			mime = scaledMime
-		}
 	}
 	if assistant {
 		return schema.NewContentBlock(&schema.AssistantGenImage{Base64Data: encoded, MIMEType: mime})
 	}
 	return schema.NewContentBlock(&schema.UserInputImage{Base64Data: encoded, MIMEType: mime})
+}
+
+func maisakaTranscodeMedia(component maisaka.ImageComponent, maxSide int) (string, string, bool) {
+	if maxSide <= 0 {
+		return maisaka.ImageComponentPayload(component)
+	}
+	if strings.HasPrefix(strings.TrimSpace(component.MediaRef), maisaka.DeferredMediaMarkerPrefix) {
+		raw, mime, ok := maisaka.DeferredImageComponentPayload(component)
+		if !ok {
+			return "", "", false
+		}
+		if scaled, scaledMime, scaledOK := replyer.TranscodeContextImageBytes(raw, maxSide); scaledOK {
+			return scaled, scaledMime, true
+		}
+		return base64.StdEncoding.EncodeToString(raw), mime, true
+	}
+	encoded, mime, ok := maisaka.ImageComponentPayload(component)
+	if !ok {
+		return "", "", false
+	}
+	if scaled, scaledMime, scaledOK := replyer.TranscodeContextImage(encoded, maxSide); scaledOK {
+		return scaled, scaledMime, true
+	}
+	return encoded, mime, true
 }
 
 func parseToolArguments(raw string) map[string]any {
