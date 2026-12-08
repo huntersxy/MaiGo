@@ -69,6 +69,12 @@ CI 在 push `main` 时构建并创建 `rolling-<短提交>` Release，再经受�
 
 Platform IO 中的插件网关驱动负责路由与投递，插件宿主管理适配器连接。网关重连只更新路由绑定，禁用、重载和关停时停止连接。
 
+## 算法参考文献
+
+- **表达方式召回：最大边际相关性（MMR）**。Jaime Carbonell、Jade Goldstein，[*The Use of MMR, Diversity-Based Reranking for Reordering Documents and Producing Summaries*](https://doi.org/10.1145/290941.291025)，SIGIR 1998。[MaiGo 实现](./internal/chat/replyer/expressionvector/expression_vector_mmr.go)用 MMR 对候选表达去冗余，并通过延迟计算相似度惩罚保持逐轮选择结果（[#38](https://github.com/huntersxy/MaiGo/pull/38)）。
+- **A_Memorix 主题图：Aho–Corasick 多模式匹配**。Alfred V. Aho、Margaret J. Corasick，[*Efficient String Matching: An Aid to Bibliographic Search*](https://doi.org/10.1145/360825.360855)，CACM 1975。[MaiGo 实现](./internal/A_memorix/core/retrieval/topic_graph_aho.go)用连续数组存储自动机的转移和输出（[#37](https://github.com/huntersxy/MaiGo/pull/37)）。相关工作：Dmitry Kosolobov、Nikita Sivukhin，[*Compressed Multiple Pattern Matching*](https://arxiv.org/abs/1811.01248)，2018；MaiGo 未采用该文的熵压缩方案。
+- **A_Memorix 图检索：个性化 PageRank（PPR）**。Glen Jeh、Jennifer Widom，[*Scaling Personalized Web Search*](https://doi.org/10.1145/775152.775191)，WWW 2003。[MaiGo 实现](./internal/A_memorix/core/retrieval/pagerank.go)以查询实体为种子，用幂迭代计算图相关性。排队和求解共用超时预算（[#40](https://github.com/huntersxy/MaiGo/pull/40)），不改变求解方法。
+
 ## 贡献
 
 A_Memorix 的 SQLite 事务在 Go 中独占一条池连接。事务内调用其他存储方法时显式传递 `tx.Conn()`，嵌套事务在原连接上使用保存点；普通调用仍从池中取连接。这对应 Python 按线程复用事务连接的行为。
