@@ -325,12 +325,7 @@ func (m *Manager) UpdateImageDescription(ctx context.Context, image *ManagedImag
 		zap.L().Error("未找到哈希值为 " + image.FileHash + " 的图片记录，无法更新描述")
 		return false
 	}
-	m.normalizeImageRegistrationFields(record)
-	now := m.now()
-	record.Description = image.Description
-	record.LastUsedTime = &now
-	record.VLMProcessed = image.VLMProcessed
-	if err := m.store.Save(ctx, record); err != nil {
+	if err := m.store.SaveImageDescription(ctx, record.ID, image.Description, image.VLMProcessed, m.now()); err != nil {
 		zap.L().Error("更新图片描述时发生错误", zap.Error(err))
 		return false
 	}
@@ -398,6 +393,14 @@ func (m *Manager) BuildImageDescription(ctx context.Context, imageBytes []byte, 
 	if m.describer == nil || !m.describer.Available() {
 		zap.L().Info("未配置 VLM 模型，跳过图片识别", zap.String("hash", image.FileHash))
 		return image, nil
+	}
+	// 保存时的记录可能比另一个识图任务写入的结果旧，发出付费请求前重查。
+	if record, err := m.store.GetByHash(ctx, image.FileHash, ImageTypeImage); err == nil &&
+		record != nil && record.VLMProcessed && record.Description != "" {
+		result := *image
+		result.Description = record.Description
+		result.VLMProcessed = true
+		return &result, nil
 	}
 	description, err := m.describer.Describe(ctx, imageBytes, image.ImageFormat)
 	if err != nil {
