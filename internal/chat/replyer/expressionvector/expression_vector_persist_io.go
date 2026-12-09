@@ -1,8 +1,10 @@
 package expressionvector
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -261,6 +263,19 @@ func decodeInlineExpressionVectorProfile(payload persistentExpressionVectorFile,
 }
 
 func decodeNPZExpressionVectorProfiles(payload persistentExpressionVectorFile, arrays map[string]expressionVectorArray, profiles map[string]*expressionVectorProfileState) error {
+	// NPZ decoding owns each array; profiles can reference the same array key.
+	normalized := make(map[string]bool, len(arrays))
+	normalize := func(key, label string, array expressionVectorArray) error {
+		if normalized[key] {
+			return nil
+		}
+		if err := normalizeExpressionVectorArrayInPlace(array, label); err != nil {
+			return err
+		}
+		normalized[key] = true
+		return nil
+	}
+
 	for _, rawProfile := range payload.EmbeddingProfiles {
 		marker := normalizeExpressionVectorText(rawProfile.Marker)
 		vectorsKey := normalizeExpressionVectorText(rawProfile.VectorsKey)
@@ -276,14 +291,13 @@ func decodeNPZExpressionVectorProfiles(payload persistentExpressionVectorFile, a
 		if !ok {
 			return fmt.Errorf("表达向量索引缺少数组: %s", centersKey)
 		}
-		normalizedVectors, err := normalizeExpressionVectorArray(vectors, "vectors")
-		if err != nil {
+		if err := normalize(vectorsKey, "vectors", vectors); err != nil {
 			return err
 		}
-		normalizedCenters, err := normalizeExpressionVectorArray(centers, "cluster_centers")
-		if err != nil {
+		if err := normalize(centersKey, "cluster_centers", centers); err != nil {
 			return err
 		}
+		normalizedVectors, normalizedCenters := vectors, centers
 		if normalizedCenters.cols != normalizedVectors.cols {
 			return fmt.Errorf("表达向量索引 profile 维度异常: marker=%s vectors=%dx%d cluster_centers=%dx%d",
 				marker, normalizedVectors.rows, normalizedVectors.cols, normalizedCenters.rows, normalizedCenters.cols)
@@ -319,14 +333,13 @@ func decodeLegacyNPZExpressionVectorProfile(payload persistentExpressionVectorFi
 	if !ok {
 		return fmt.Errorf("表达向量索引缺少数组: cluster_centers")
 	}
-	normalizedVectors, err := normalizeExpressionVectorArray(vectors, "vectors")
-	if err != nil {
+	if err := normalizeExpressionVectorArrayInPlace(vectors, "vectors"); err != nil {
 		return err
 	}
-	normalizedCenters, err := normalizeExpressionVectorArray(centers, "cluster_centers")
-	if err != nil {
+	if err := normalizeExpressionVectorArrayInPlace(centers, "cluster_centers"); err != nil {
 		return err
 	}
+	normalizedVectors, normalizedCenters := vectors, centers
 	if normalizedCenters.cols != normalizedVectors.cols {
 		return fmt.Errorf("表达向量索引 profile 维度异常: marker=%s vectors=%dx%d cluster_centers=%dx%d",
 			marker, normalizedVectors.rows, normalizedVectors.cols, normalizedCenters.rows, normalizedCenters.cols)
@@ -455,9 +468,7 @@ func firstNonEmptyExpressionVectorText(values ...string) string {
 	return ""
 }
 
-func normalizeExpressionVectorArray(array expressionVectorArray, label string) (expressionVectorArray, error) {
-	out := expressionVectorArray{rows: array.rows, cols: array.cols, data: make([][]float32, array.rows)}
-	slab := make([]float32, array.rows*array.cols)
+func normalizeExpressionVectorArrayInPlace(array expressionVectorArray, label string) error {
 	for row := 0; row < array.rows; row++ {
 		vector := array.row(row)
 		norm := float64(0)
@@ -466,16 +477,13 @@ func normalizeExpressionVectorArray(array expressionVectorArray, label string) (
 		}
 		norm = math.Sqrt(norm)
 		if norm <= 0 {
-			return expressionVectorArray{}, fmt.Errorf("表达向量索引 %s 包含零向量，无法用于余弦检索", label)
+			return fmt.Errorf("表达向量索引 %s 包含零向量，无法用于余弦检索", label)
 		}
-		start := row * array.cols
-		normalized := slab[start : start+array.cols : start+array.cols]
 		for column, value := range vector {
-			normalized[column] = float32(float64(value) / norm)
+			vector[column] = float32(float64(value) / norm)
 		}
-		out.data[row] = normalized
 	}
-	return out, nil
+	return nil
 }
 
 func (s *PersistentExpressionVectorStore) saveLocked() error {
@@ -527,7 +535,6 @@ func (s *PersistentExpressionVectorStore) saveLocked() error {
 		items[index].EmbeddingProfileMarker = activeMarker
 		items[index].EmbeddingModel = activeModel
 		items[index].EmbeddingDimension = dimension
-		items[index].Fingerprint = expressionVectorFingerprint(items[index].ID, items[index].Situation, items[index].Style)
 		items[index].VectorIndex = index
 		items[index].ClusterID = labels[items[index].ID]
 		items[index].Vector = nil
@@ -734,15 +741,18 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 			return err
 		}
 	}
-	encoded, err := sonic.ConfigStd.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeExpressionVectorJSONAtomic(s.path, encoded); err != nil {
+	digest := sha256.New()
+	if err := writeExpressionVectorJSONStreamAtomic(s.path, func(dst io.Writer) error {
+		w := bufio.NewWriterSize(dst, 64*1024)
+		if err := streamExpressionVectorJSON(io.MultiWriter(w, digest), payload); err != nil {
+			return err
+		}
+		return w.Flush()
+	}); err != nil {
 		return err
 	}
 	committed = true
-	s.persistedMetadata = sha256.Sum256(encoded)
+	copy(s.persistedMetadata[:], digest.Sum(nil))
 	s.persistedVectors = nextVectorsDigest
 	s.persistedUpdatedAt = now
 	s.persistedVectorsFile = payload.VectorsFile
@@ -816,11 +826,8 @@ func (s *PersistentExpressionVectorStore) isPersistedMetadataUnchangedLocked(pay
 		}
 	}
 	checkPayload.EmbeddingProfiles = checkProfiles
-	encoded, err := sonic.ConfigStd.MarshalIndent(checkPayload, "", "  ")
-	if err != nil {
-		return false, err
-	}
-	return sha256.Sum256(encoded) == s.persistedMetadata, nil
+	digest, err := expressionVectorJSONDigest(checkPayload)
+	return err == nil && digest == s.persistedMetadata, err
 }
 
 // Timestamps assigned by Save and the NPZ filename do not describe index contents.
@@ -832,9 +839,5 @@ func expressionVectorMetadataDigest(payload persistentExpressionVectorFile) ([32
 		payload.EmbeddingProfiles[i].UpdatedAt = ""
 		payload.EmbeddingProfiles[i].LastUsedAt = ""
 	}
-	encoded, err := sonic.ConfigStd.Marshal(payload)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	return sha256.Sum256(encoded), nil
+	return expressionVectorJSONDigest(payload)
 }
