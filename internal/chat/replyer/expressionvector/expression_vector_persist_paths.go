@@ -4,6 +4,7 @@ import (
 	"MaiGo/internal/common/fileio"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,13 @@ func (s *PersistentExpressionVectorStore) removeObsoleteExpressionVectorFile(old
 }
 
 func writeExpressionVectorJSONAtomic(path string, encoded []byte) error {
+	return writeExpressionVectorJSONStreamAtomic(path, func(w io.Writer) error {
+		_, err := w.Write(encoded)
+		return err
+	})
+}
+
+func writeExpressionVectorJSONStreamAtomic(path string, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -75,7 +83,7 @@ func writeExpressionVectorJSONAtomic(path string, encoded []byte) error {
 			_ = os.Remove(tempPath)
 		}
 	}()
-	if _, err := temp.Write(encoded); err != nil {
+	if err := write(temp); err != nil {
 		return err
 	}
 	if err := temp.Sync(); err != nil {

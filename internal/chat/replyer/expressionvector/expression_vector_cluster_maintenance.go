@@ -435,29 +435,24 @@ func (s *PersistentExpressionVectorStore) collectClusterChangedIDsLocked(items [
 	for id := range s.pendingClusterChanges {
 		changed[id] = struct{}{}
 	}
-	previous := make(map[uint]persistentExpressionVector)
+	previous := make(map[uint]string)
 	if activeProfile != nil {
+		previous = make(map[uint]string, len(activeProfile.expressions))
 		for _, expression := range activeProfile.expressions {
-			previous[expression.ID] = expression
+			previous[expression.ID] = expression.Fingerprint
 		}
 	}
-	current := make(map[uint]struct{}, len(items))
-	for _, item := range items {
-		current[item.ID] = struct{}{}
+	for i := range items {
+		item := &items[i]
 		old, ok := previous[item.ID]
-		if !ok {
-			changed[item.ID] = struct{}{}
-			continue
-		}
-		fingerprint := expressionVectorFingerprint(item.ID, item.Situation, item.Style)
-		if strings.TrimSpace(old.Fingerprint) != fingerprint {
+		delete(previous, item.ID)
+		item.Fingerprint = expressionVectorFingerprint(item.ID, item.Situation, item.Style)
+		if !ok || strings.TrimSpace(old) != item.Fingerprint {
 			changed[item.ID] = struct{}{}
 		}
 	}
 	for id := range previous {
-		if _, ok := current[id]; !ok {
-			changed[id] = struct{}{}
-		}
+		changed[id] = struct{}{}
 	}
 	return changed
 }
