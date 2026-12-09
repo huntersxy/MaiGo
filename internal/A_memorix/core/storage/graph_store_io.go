@@ -4,6 +4,7 @@ package storage
 // 邻接矩阵使用 scipy 兼容 npz（graph_store_npz.go），图元数据使用 JSON
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
@@ -92,8 +93,7 @@ func (g *GraphStore) Save(dataDir string) error {
 		return err
 	}
 
-	legacyMetaBytes := encodedMeta.renderLegacy(!saved)
-	if err := atomicWriteFile(filepath.Join(dataDir, graphMetadataFile), legacyMetaBytes); err != nil {
+	if err := encodedMeta.write(filepath.Join(dataDir, graphMetadataFile), "", false, !saved); err != nil {
 		return fmt.Errorf("保存图元数据失败: %w", err)
 	}
 	if err := activateSnapshot(dataDir, generation); err != nil {
@@ -106,7 +106,8 @@ func (g *GraphStore) Save(dataDir string) error {
 
 // encodedGraphMetadata 预编码图元数据字段，供快照与 legacy 文件共享序列化字节
 type encodedGraphMetadata struct {
-	edgeHashMap       []byte
+	edgeHashMap       map[string][]string
+	edgeKeys          []string
 	matrixFormat      []byte
 	nodeAttrs         []byte
 	nodeToIdx         []byte
@@ -144,9 +145,12 @@ func (g *GraphStore) encodeMetadataFields() (*encodedGraphMetadata, error) {
 	if nodeAttrs == nil {
 		nodeAttrs = map[string]map[string]any{}
 	}
-	if out.edgeHashMap, err = encodeGraphJSONField(g.serializeEdgeHashMap()); err != nil {
-		return nil, err
+	out.edgeHashMap = g.serializeEdgeHashMap()
+	out.edgeKeys = make([]string, 0, len(out.edgeHashMap))
+	for key := range out.edgeHashMap {
+		out.edgeKeys = append(out.edgeKeys, key)
 	}
+	sort.Strings(out.edgeKeys)
 	if out.matrixFormat, err = encodeGraphJSONField(string(g.matrixFormat)); err != nil {
 		return nil, err
 	}
@@ -177,79 +181,118 @@ func (g *GraphStore) encodeMetadataFields() (*encodedGraphMetadata, error) {
 	return out, nil
 }
 
-func (m *encodedGraphMetadata) renderSnapshot(generation string, hasAdjacency bool) ([]byte, error) {
-	hasAdjBytes, err := encodeGraphJSONField(hasAdjacency)
-	if err != nil {
-		return nil, err
+// writeEdgeHashes 按既有的键排序和缩进写出边哈希，只保留单个 JSON 字符串的编码缓冲。
+func (m *encodedGraphMetadata) writeEdgeHashes(w *bufio.Writer) error {
+	if len(m.edgeKeys) == 0 {
+		_, err := w.WriteString("{}")
+		return err
 	}
-	genBytes, err := encodeGraphJSONField(generation)
-	if err != nil {
-		return nil, err
+	var scratch bytes.Buffer
+	encoder := json.NewEncoder(&scratch)
+	encoder.SetEscapeHTML(false)
+	writeString := func(value string) error {
+		ascii := true
+		for i := 0; i < len(value); i++ {
+			c := value[i]
+			if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			w.WriteByte('"')
+			w.WriteString(value)
+			return w.WriteByte('"')
+		}
+		scratch.Reset()
+		if err := encoder.Encode(value); err != nil {
+			return err
+		}
+		data := scratch.Bytes()
+		_, err := w.Write(data[:len(data)-1])
+		return err
 	}
-	totalLen := 256 + len(m.edgeHashMap) + len(m.matrixFormat) + len(m.nodeAttrs) + len(m.nodeToIdx) + len(m.nodes) + len(genBytes)
-	var buf bytes.Buffer
-	buf.Grow(totalLen)
-	buf.WriteString("{\n  \"edge_hash_map\": ")
-	buf.Write(m.edgeHashMap)
-	buf.WriteString(",\n  \"has_adjacency\": ")
-	buf.Write(hasAdjBytes)
-	buf.WriteString(",\n  \"matrix_format\": ")
-	buf.Write(m.matrixFormat)
-	buf.WriteString(",\n  \"node_attrs\": ")
-	buf.Write(m.nodeAttrs)
-	buf.WriteString(",\n  \"node_to_idx\": ")
-	buf.Write(m.nodeToIdx)
-	buf.WriteString(",\n  \"nodes\": ")
-	buf.Write(m.nodes)
-	buf.WriteString(",\n  \"schema_version\": ")
-	buf.Write(m.schemaVersion)
-	buf.WriteString(",\n  \"snapshot_generation\": ")
-	buf.Write(genBytes)
-	buf.WriteString(",\n  \"total_edges_added\": ")
-	buf.Write(m.totalEdgesAdded)
-	buf.WriteString(",\n  \"total_edges_deleted\": ")
-	buf.Write(m.totalEdgesDeleted)
-	buf.WriteString(",\n  \"total_nodes_added\": ")
-	buf.Write(m.totalNodesAdded)
-	buf.WriteString(",\n  \"total_nodes_deleted\": ")
-	buf.Write(m.totalNodesDeleted)
-	buf.WriteString("\n}\n")
-	return buf.Bytes(), nil
+	w.WriteByte('{')
+	for i, key := range m.edgeKeys {
+		if i != 0 {
+			w.WriteByte(',')
+		}
+		// 边键由十进制索引和逗号构成，不需要 JSON 转义。
+		w.WriteString("\n    \"")
+		w.WriteString(key)
+		w.WriteString("\": [")
+		hashes := m.edgeHashMap[key]
+		for j, hash := range hashes {
+			if j != 0 {
+				w.WriteByte(',')
+			}
+			w.WriteString("\n      ")
+			if err := writeString(hash); err != nil {
+				return err
+			}
+		}
+		if len(hashes) != 0 {
+			w.WriteString("\n    ")
+		}
+		w.WriteByte(']')
+	}
+	_, err := w.WriteString("\n  }")
+	return err
 }
 
-func (m *encodedGraphMetadata) renderLegacy(includeEdgeHashMap bool) []byte {
-	totalLen := 256 + len(m.matrixFormat) + len(m.nodeAttrs) + len(m.nodeToIdx) + len(m.nodes)
-	if includeEdgeHashMap {
-		totalLen += len(m.edgeHashMap) + 24
+func (m *encodedGraphMetadata) write(path string, generation string, hasAdjacency bool, includeEdgeHashes bool) error {
+	var generationJSON []byte
+	if generation != "" {
+		var err error
+		generationJSON, err = encodeGraphJSONField(generation)
+		if err != nil {
+			return err
+		}
 	}
-	var buf bytes.Buffer
-	buf.Grow(totalLen)
-	buf.WriteString("{\n")
-	if includeEdgeHashMap {
-		buf.WriteString("  \"edge_hash_map\": ")
-		buf.Write(m.edgeHashMap)
-		buf.WriteString(",\n")
-	}
-	buf.WriteString("  \"matrix_format\": ")
-	buf.Write(m.matrixFormat)
-	buf.WriteString(",\n  \"node_attrs\": ")
-	buf.Write(m.nodeAttrs)
-	buf.WriteString(",\n  \"node_to_idx\": ")
-	buf.Write(m.nodeToIdx)
-	buf.WriteString(",\n  \"nodes\": ")
-	buf.Write(m.nodes)
-	buf.WriteString(",\n  \"schema_version\": ")
-	buf.Write(m.schemaVersion)
-	buf.WriteString(",\n  \"total_edges_added\": ")
-	buf.Write(m.totalEdgesAdded)
-	buf.WriteString(",\n  \"total_edges_deleted\": ")
-	buf.Write(m.totalEdgesDeleted)
-	buf.WriteString(",\n  \"total_nodes_added\": ")
-	buf.Write(m.totalNodesAdded)
-	buf.WriteString(",\n  \"total_nodes_deleted\": ")
-	buf.Write(m.totalNodesDeleted)
-	buf.WriteString("\n}\n")
-	return buf.Bytes()
+	return atomicWriteGraphFile(path, func(file *os.File) error {
+		w := bufio.NewWriterSize(file, 64*1024)
+		// bufio.Writer 保留首个写入错误，由 Flush 返回。
+		w.WriteString("{\n")
+		if includeEdgeHashes {
+			w.WriteString("  \"edge_hash_map\": ")
+			if err := m.writeEdgeHashes(w); err != nil {
+				return err
+			}
+			w.WriteString(",\n")
+		}
+		if generation != "" {
+			w.WriteString("  \"has_adjacency\": ")
+			if hasAdjacency {
+				w.WriteString("true,\n")
+			} else {
+				w.WriteString("false,\n")
+			}
+		}
+		w.WriteString("  \"matrix_format\": ")
+		w.Write(m.matrixFormat)
+		w.WriteString(",\n  \"node_attrs\": ")
+		w.Write(m.nodeAttrs)
+		w.WriteString(",\n  \"node_to_idx\": ")
+		w.Write(m.nodeToIdx)
+		w.WriteString(",\n  \"nodes\": ")
+		w.Write(m.nodes)
+		w.WriteString(",\n  \"schema_version\": ")
+		w.Write(m.schemaVersion)
+		if generation != "" {
+			w.WriteString(",\n  \"snapshot_generation\": ")
+			w.Write(generationJSON)
+		}
+		w.WriteString(",\n  \"total_edges_added\": ")
+		w.Write(m.totalEdgesAdded)
+		w.WriteString(",\n  \"total_edges_deleted\": ")
+		w.Write(m.totalEdgesDeleted)
+		w.WriteString(",\n  \"total_nodes_added\": ")
+		w.Write(m.totalNodesAdded)
+		w.WriteString(",\n  \"total_nodes_deleted\": ")
+		w.Write(m.totalNodesDeleted)
+		w.WriteString("\n}\n")
+		return w.Flush()
+	})
 }
 
 // prepareSnapshot 写入不可变快照目录并返回 generation
@@ -269,11 +312,7 @@ func (g *GraphStore) prepareSnapshot(dataDir string, encodedMeta *encodedGraphMe
 			return "", err
 		}
 	}
-	snapshotBytes, err := encodedMeta.renderSnapshot(generation, g.adjacency != nil)
-	if err != nil {
-		return "", fmt.Errorf("序列化图快照元数据失败: %w", err)
-	}
-	if err := atomicWriteFile(filepath.Join(snapshotDir, graphMetadataFile), snapshotBytes); err != nil {
+	if err := encodedMeta.write(filepath.Join(snapshotDir, graphMetadataFile), generation, g.adjacency != nil, true); err != nil {
 		return "", fmt.Errorf("写入图快照元数据失败: %w", err)
 	}
 	return generation, nil
@@ -723,12 +762,30 @@ func writeGraphJSONObject(path string, payload map[string]any) error {
 
 // atomicWriteFile 写临时文件后重命名，模拟 Python atomic_write
 func atomicWriteFile(path string, data []byte) error {
+	return atomicWriteGraphFile(path, func(file *os.File) error {
+		_, err := file.Write(data)
+		return err
+	})
+}
+
+func atomicWriteGraphFile(path string, write func(*os.File) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("创建目录失败: %w", err)
 	}
 	tempPath := path + ".tmp"
-	if err := os.WriteFile(tempPath, data, 0o644); err != nil {
+	file, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return fmt.Errorf("写入临时文件失败: %w", err)
+	}
+	writeErr := write(file)
+	closeErr := file.Close()
+	if writeErr != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("写入临时文件失败: %w", writeErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("关闭临时文件失败: %w", closeErr)
 	}
 	if err := os.Rename(tempPath, path); err != nil {
 		_ = os.Remove(tempPath)
