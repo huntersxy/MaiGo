@@ -356,12 +356,13 @@ func (g *GraphStore) PruneRelationHashes(operations []RelationHashOperation) {
 			continue
 		}
 		key := edgeKey{src: int32(srcIdx), dst: int32(dstIdx)}
-		hashes, ok := g.edgeHashMap[key]
+		hashes, ok := g.edgeHashMap.get(key)
 		if !ok {
 			continue
 		}
-		delete(hashes, operation.Hash)
-		if len(hashes) != 0 {
+		hashes = hashes.remove(operation.Hash)
+		if hashes.len() != 0 {
+			g.edgeHashMap.set(key, hashes)
 			continue
 		}
 		// 只有哈希集合被清空的边才进入移除列表，对齐 Python 的 edges_to_check_removal
@@ -379,7 +380,7 @@ func (g *GraphStore) PruneRelationHashes(operations []RelationHashOperation) {
 
 // RebuildEdgeHashMap 用关系三元组重建边关系哈希映射，返回成功写入的条目数
 func (g *GraphStore) RebuildEdgeHashMap(triples []RelationTriple) int {
-	g.edgeHashMap = map[edgeKey]map[string]struct{}{}
+	g.edgeHashMap = edgeHashIndex{}
 	g.edgeHashOrder = nil
 	count := 0
 	for _, triple := range triples {

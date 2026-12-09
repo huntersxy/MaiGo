@@ -94,7 +94,7 @@ func (g *GraphStore) ensureAdjacencyT() {
 
 // HasEdgeHashMap 判断是否存在边关系哈希映射
 func (g *GraphStore) HasEdgeHashMap() bool {
-	return len(g.edgeHashMap) > 0
+	return g.edgeHashMap.len() > 0
 }
 
 // GetRelationHashesForEdge 返回边关系哈希副本，边不存在时返回空集合
@@ -104,22 +104,37 @@ func (g *GraphStore) GetRelationHashesForEdge(source, target string) map[string]
 	if !okSrc || !okDst {
 		return map[string]struct{}{}
 	}
-	hashes, ok := g.edgeHashMap[edgeKey{src: int32(srcIdx), dst: int32(dstIdx)}]
+	hashes, ok := g.edgeHashMap.get(edgeKey{src: int32(srcIdx), dst: int32(dstIdx)})
 	if !ok {
 		return map[string]struct{}{}
 	}
-	copied := make(map[string]struct{}, len(hashes))
-	for hash := range hashes {
-		copied[hash] = struct{}{}
+	return hashes.copyAsMap()
+}
+
+// SortedRelationHashesForEdge 返回边关系哈希的有序快照。
+func (g *GraphStore) SortedRelationHashesForEdge(source, target string) []string {
+	srcIdx, okSrc := g.nodeToIdx[g.canonicalize(source)]
+	dstIdx, okDst := g.nodeToIdx[g.canonicalize(target)]
+	if !okSrc || !okDst {
+		return []string{}
 	}
-	return copied
+	hashes, _ := g.edgeHashMap.get(edgeKey{src: int32(srcIdx), dst: int32(dstIdx)})
+	if hashes.hasOne {
+		return []string{hashes.one}
+	}
+	result := make([]string, 0, hashes.len())
+	for hash := range hashes.many {
+		result = append(result, hash)
+	}
+	sort.Strings(result)
+	return result
 }
 
 // GetIncidentRelationHashes 返回与节点关联的关系哈希，按 (源名小写, 目标名小写, 哈希) 排序去重
 // limit 小于 0 表示不限制，否则按 max(1, limit) 截断
 func (g *GraphStore) GetIncidentRelationHashes(node string, limit int) []string {
 	idx, ok := g.nodeToIdx[g.canonicalize(node)]
-	if !ok || len(g.edgeHashMap) == 0 {
+	if !ok || g.edgeHashMap.len() == 0 {
 		return []string{}
 	}
 	limitVal := -1
@@ -137,8 +152,8 @@ func (g *GraphStore) GetIncidentRelationHashes(node string, limit int) []string 
 	}
 	collected := make([]incidentEntry, 0)
 	appendIncidentKey := func(key edgeKey) {
-		hashes, ok := g.edgeHashMap[key]
-		if !ok || len(hashes) == 0 {
+		hashes, ok := g.edgeHashMap.get(key)
+		if !ok || hashes.len() == 0 {
 			return
 		}
 		sourceLower := ""
@@ -149,7 +164,7 @@ func (g *GraphStore) GetIncidentRelationHashes(node string, limit int) []string 
 		if key.dst >= 0 && int(key.dst) < len(g.nodes) {
 			targetLower = strings.ToLower(g.nodes[key.dst])
 		}
-		for hash := range hashes {
+		for hash := range hashes.each {
 			text := strings.TrimSpace(hash)
 			if text == "" {
 				continue
@@ -187,7 +202,7 @@ func (g *GraphStore) GetIncidentRelationHashes(node string, limit int) []string 
 			if key.src != idx32 && key.dst != idx32 {
 				continue
 			}
-			if _, exists := g.edgeHashMap[key]; !exists {
+			if _, exists := g.edgeHashMap.get(key); !exists {
 				delete(g.offMatrixEdgeHashes, key)
 				continue
 			}
@@ -234,20 +249,16 @@ func (g *GraphStore) EdgeContainsRelationHash(source, target, hashValue string) 
 
 // IterEdgeHashEntries 按插入顺序返回边关系哈希条目，跳过空集合与越界索引
 func (g *GraphStore) IterEdgeHashEntries() []EdgeHashEntry {
-	out := make([]EdgeHashEntry, 0, len(g.edgeHashMap))
+	out := make([]EdgeHashEntry, 0, g.edgeHashMap.len())
 	for _, key := range g.edgeHashOrder {
-		hashes, ok := g.edgeHashMap[key]
-		if !ok || len(hashes) == 0 {
+		hashes, ok := g.edgeHashMap.get(key)
+		if !ok || hashes.len() == 0 {
 			continue
 		}
 		if key.src < 0 || key.dst < 0 || int(key.src) >= len(g.nodes) || int(key.dst) >= len(g.nodes) {
 			continue
 		}
-		copied := make(map[string]struct{}, len(hashes))
-		for hash := range hashes {
-			copied[hash] = struct{}{}
-		}
-		out = append(out, EdgeHashEntry{Source: g.nodes[key.src], Target: g.nodes[key.dst], Hashes: copied})
+		out = append(out, EdgeHashEntry{Source: g.nodes[key.src], Target: g.nodes[key.dst], Hashes: hashes.copyAsMap()})
 	}
 	return out
 }
@@ -270,7 +281,7 @@ func (g *GraphStore) DeactivateEdges(edges []Edge) int {
 			}
 			g.adjacency.set(srcIdx, dstIdx, 0)
 			key := edgeKey{src: int32(srcIdx), dst: int32(dstIdx)}
-			if _, exists := g.edgeHashMap[key]; exists {
+			if _, exists := g.edgeHashMap.get(key); exists {
 				g.markOffMatrixEdgeHash(key)
 			}
 			deactivated++
@@ -409,10 +420,11 @@ func (g *GraphStore) GetIsolatedNodes(includeInactive bool) []string {
 	if len(isolated) == 0 {
 		return []string{}
 	}
-	if includeInactive && len(g.edgeHashMap) > 0 {
+	if includeInactive && g.edgeHashMap.len() > 0 {
 		frozen := make(map[int32]struct{})
-		for key, hashes := range g.edgeHashMap {
-			if len(hashes) == 0 {
+		for _, key := range g.edgeHashOrder {
+			hashes, ok := g.edgeHashMap.get(key)
+			if !ok || hashes.len() == 0 {
 				continue
 			}
 			frozen[key.src] = struct{}{}
