@@ -151,7 +151,8 @@ func (s *VectorStore) Restore(ids []string) (int, error) {
 
 	itemSize := s.vectorItemSizeLocked()
 	for _, intID := range restoredIDs {
-		s.entries[intID] = vectorIndexEntry{offset: s.idOffsets[intID] * itemSize, normalize: true}
+		row, _ := s.idOffsets.row(intID)
+		s.entries[intID] = vectorIndexEntry{offset: row * itemSize, normalize: true}
 		s.entryOrder = append(s.entryOrder, intID)
 		delete(s.deletedIDs, intID)
 	}
