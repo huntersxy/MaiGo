@@ -5,7 +5,6 @@ package retrieval
 
 import (
 	"context"
-	"sort"
 
 	"MaiGo/internal/A_memorix/core/storage"
 )
@@ -117,13 +116,7 @@ func (a *storageGraphAdapter) FindNode(name string, ignoreCase bool) (string, bo
 
 // GetRelationHashesForEdge 把边哈希集合排序成切片，保证图召回顺序可复现
 func (a *storageGraphAdapter) GetRelationHashesForEdge(source, target string) []string {
-	hashes := a.store.GetRelationHashesForEdge(source, target)
-	result := make([]string, 0, len(hashes))
-	for hashValue := range hashes {
-		result = append(result, hashValue)
-	}
-	sort.Strings(result)
-	return result
+	return a.store.SortedRelationHashesForEdge(source, target)
 }
 
 // FindPaths 使用 storage 默认的搜索扩展上限

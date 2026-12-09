@@ -405,7 +405,7 @@ func (g *GraphStore) Load(dataDir string) error {
 		return err
 	}
 
-	edgeMap := map[edgeKey]map[string]struct{}{}
+	edgeMap := edgeHashIndex{}
 	edgeOrder := make([]edgeKey, 0)
 	if !snapshotActive {
 		edgeMap, edgeOrder, err = loadEdgeHashMap(dataDir)
@@ -413,13 +413,19 @@ func (g *GraphStore) Load(dataDir string) error {
 			return err
 		}
 	}
-	if len(edgeMap) == 0 {
+	if edgeMap.len() == 0 {
 		if raw, ok := metadata["edge_hash_map"]; ok {
 			if metadataMap, ok := raw.(map[string]any); ok {
 				keys := make([]string, 0, len(metadataMap))
-				for key := range metadataMap {
+				singleCount := 0
+				for key, raw := range metadataMap {
 					keys = append(keys, key)
+					if values, isList := raw.([]any); !isList || len(values) == 1 {
+						singleCount++
+					}
 				}
+				edgeMap = newEdgeHashIndex(singleCount)
+				edgeOrder = make([]edgeKey, 0, len(keys))
 				sort.Strings(keys)
 				for _, keyText := range keys {
 					key, ok, err := parseEdgeMapKey(keyText)
@@ -429,15 +435,19 @@ func (g *GraphStore) Load(dataDir string) error {
 					if !ok {
 						continue
 					}
-					hashes := edgeHashMapValues(metadataMap[keyText])
-					set := make(map[string]struct{}, len(hashes))
-					for _, hash := range hashes {
-						set[hash] = struct{}{}
+					var set edgeHashSet
+					switch raw := metadataMap[keyText].(type) {
+					case []any:
+						for _, hash := range raw {
+							set = set.add(edgeHashValueString(hash))
+						}
+					default:
+						set = set.add(edgeHashValueString(raw))
 					}
-					if _, exists := edgeMap[key]; !exists {
+					if _, exists := edgeMap.get(key); !exists {
 						edgeOrder = append(edgeOrder, key)
 					}
-					edgeMap[key] = set
+					edgeMap.set(key, set)
 				}
 			}
 		}
@@ -465,7 +475,7 @@ func (g *GraphStore) Load(dataDir string) error {
 		case currentN == 0:
 			zap.L().Warn("检测到空图元数据但邻接矩阵仍然存在，已重置为空图")
 			g.adjacency = nil
-			edgeMap = map[edgeKey]map[string]struct{}{}
+			edgeMap = edgeHashIndex{}
 			edgeOrder = nil
 		case currentN > adjacencyN:
 			zap.L().Warn("检测到图存储维度不匹配，正在自动扩展",
@@ -475,15 +485,15 @@ func (g *GraphStore) Load(dataDir string) error {
 			zap.L().Warn("检测到过期邻接矩阵，正在重置",
 				zap.Int("nodes", currentN), zap.Int("matrix", adjacencyN))
 			g.adjacency = newSparseMatrix(currentN)
-			filtered := make(map[edgeKey]map[string]struct{}, len(edgeMap))
+			filtered := newEdgeHashIndex(len(edgeMap.single))
 			filteredOrder := make([]edgeKey, 0, len(edgeOrder))
 			for _, key := range edgeOrder {
-				hashes, ok := edgeMap[key]
+				hashes, ok := edgeMap.get(key)
 				if !ok {
 					continue
 				}
 				if int(key.src) < currentN && int(key.dst) < currentN {
-					filtered[key] = hashes
+					filtered.set(key, hashes)
 					filteredOrder = append(filteredOrder, key)
 				}
 			}
@@ -500,6 +510,7 @@ func (g *GraphStore) Load(dataDir string) error {
 	g.totalEdgesAdded = totalEdgesAdded
 	g.totalNodesDeleted = totalNodesDeleted
 	g.totalEdgesDeleted = totalEdgesDeleted
+	edgeMap.releaseEmpty()
 	g.edgeHashMap = edgeMap
 	g.edgeHashOrder = edgeOrder
 	g.rebuildOffMatrixEdgeHashes()
@@ -544,14 +555,14 @@ func resolveSnapshotPaths(dataDir string) (string, string, bool, error) {
 
 // serializeEdgeHashMap 序列化边关系哈希映射，键为 "src,dst"，值为排序后的哈希列表
 func (g *GraphStore) serializeEdgeHashMap() map[string][]string {
-	result := make(map[string][]string, len(g.edgeHashMap))
+	result := make(map[string][]string, g.edgeHashMap.len())
 	for _, key := range g.edgeHashOrder {
-		hashes, ok := g.edgeHashMap[key]
+		hashes, ok := g.edgeHashMap.get(key)
 		if !ok {
 			continue
 		}
-		values := make([]string, 0, len(hashes))
-		for hash := range hashes {
+		values := make([]string, 0, hashes.len())
+		for hash := range hashes.each {
 			if strings.TrimSpace(hash) != "" {
 				values = append(values, hash)
 			}
@@ -605,12 +616,12 @@ func (g *GraphStore) saveEdgeHashMap(dataDir string) (bool, error) {
 			return nil
 		}
 		for _, key := range g.edgeHashOrder {
-			hashes, ok := g.edgeHashMap[key]
+			hashes, ok := g.edgeHashMap.get(key)
 			if !ok {
 				continue
 			}
-			values := make([]string, 0, len(hashes))
-			for hash := range hashes {
+			values := make([]string, 0, hashes.len())
+			for hash := range hashes.each {
 				if strings.TrimSpace(hash) != "" {
 					values = append(values, hash)
 				}
@@ -635,51 +646,62 @@ func (g *GraphStore) saveEdgeHashMap(dataDir string) (bool, error) {
 }
 
 // loadEdgeHashMap 从 SQLite 读取边关系哈希，数据库不存在时返回空映射
-func loadEdgeHashMap(dataDir string) (map[edgeKey]map[string]struct{}, []edgeKey, error) {
+func loadEdgeHashMap(dataDir string) (edgeHashIndex, []edgeKey, error) {
 	dbPath := edgeMapDBPath(dataDir)
-	result := map[edgeKey]map[string]struct{}{}
+	result := edgeHashIndex{}
 	order := make([]edgeKey, 0)
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
 			return result, order, nil
 		}
-		return nil, nil, fmt.Errorf("检查图边映射数据库失败: %w", err)
+		return edgeHashIndex{}, nil, fmt.Errorf("检查图边映射数据库失败: %w", err)
 	}
 	conn, err := newConn(dbPath, DefaultTimeout)
 	if err != nil {
-		return nil, nil, err
+		return edgeHashIndex{}, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	if err := EnsureGraphEdgeMapTable(conn); err != nil {
-		return nil, nil, err
+		return edgeHashIndex{}, nil, err
 	}
 	rows, err := conn.Query("SELECT src_idx, dst_idx, relation_hash FROM " + graphEdgeMapTable)
 	if err != nil {
-		return nil, nil, fmt.Errorf("读取图边映射失败: %w", err)
+		return edgeHashIndex{}, nil, fmt.Errorf("读取图边映射失败: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	var pendingKey edgeKey
+	var pending edgeHashSet
+	havePending := false
 	for rows.Next() {
 		var src int64
 		var dst int64
 		var relationHash sql.NullString
 		if err := rows.Scan(&src, &dst, &relationHash); err != nil {
-			return nil, nil, fmt.Errorf("读取图边映射失败: %w", err)
+			return edgeHashIndex{}, nil, fmt.Errorf("读取图边映射失败: %w", err)
 		}
 		token := strings.TrimSpace(relationHash.String)
 		if token == "" {
 			continue
 		}
 		key := edgeKey{src: int32(src), dst: int32(dst)}
-		if _, exists := result[key]; !exists {
-			order = append(order, key)
+		if !havePending || key != pendingKey {
+			if havePending {
+				result.set(pendingKey, pending)
+			}
+			var exists bool
+			pending, exists = result.get(key)
+			if !exists {
+				order = append(order, key)
+			}
+			pendingKey, havePending = key, true
 		}
-		if result[key] == nil {
-			result[key] = map[string]struct{}{}
-		}
-		result[key][token] = struct{}{}
+		pending = pending.add(token)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("读取图边映射失败: %w", err)
+		return edgeHashIndex{}, nil, fmt.Errorf("读取图边映射失败: %w", err)
+	}
+	if havePending {
+		result.set(pendingKey, pending)
 	}
 	return result, order, nil
 }
@@ -692,21 +714,47 @@ func edgeMapDBPath(dataDir string) string {
 
 // readJSONObject 读取 JSON 对象，非对象时显式报错
 func readGraphJSONObject(path string) (map[string]any, error) {
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取 JSON 元数据失败: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	defer file.Close()
+	decoder := json.NewDecoder(file)
 	decoder.UseNumber()
 	var payload any
 	if err := decoder.Decode(&payload); err != nil {
 		return nil, fmt.Errorf("解析 JSON 元数据失败: %w", err)
 	}
-	normalized, ok := normalizeJSONNumbers(payload).(map[string]any)
+	metadata, ok := payload.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("JSON 元数据必须是对象: %s", path)
 	}
-	return normalized, nil
+	normalizeOwnedGraphJSON(metadata)
+	return metadata, nil
+}
+
+// normalizeOwnedGraphJSON 直接转换解码器独占的标量，不复制对象和数组。
+func normalizeOwnedGraphJSON(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			switch n := item.(type) {
+			case json.Number:
+				v[key] = normalizeJSONNumbers(n)
+			case map[string]any, []any:
+				normalizeOwnedGraphJSON(item)
+			}
+		}
+	case []any:
+		for i, item := range v {
+			switch n := item.(type) {
+			case json.Number:
+				v[i] = normalizeJSONNumbers(n)
+			case map[string]any, []any:
+				normalizeOwnedGraphJSON(item)
+			}
+		}
+	}
 }
 
 // writeJSONObject 原子写入 JSON 对象，格式对齐 Python 的 indent=2、sort_keys=True
@@ -816,16 +864,15 @@ func metadataBool(metadata map[string]any, key string) bool {
 
 // parseEdgeMapKey 解析 "src,dst" 形式的边映射键
 func parseEdgeMapKey(text string) (edgeKey, bool, error) {
-	token := strings.Trim(text, "()")
-	if !strings.Contains(token, ",") {
+	from, to, ok := strings.Cut(strings.Trim(text, "()"), ",")
+	if !ok {
 		return edgeKey{}, false, nil
 	}
-	parts := strings.SplitN(token, ",", 2)
-	src, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	src, err := strconv.Atoi(strings.TrimSpace(from))
 	if err != nil {
 		return edgeKey{}, false, fmt.Errorf("解析图边映射键失败: %s", text)
 	}
-	dst, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	dst, err := strconv.Atoi(strings.TrimSpace(to))
 	if err != nil {
 		return edgeKey{}, false, fmt.Errorf("解析图边映射键失败: %s", text)
 	}

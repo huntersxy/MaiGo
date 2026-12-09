@@ -321,7 +321,7 @@ type VectorStore struct {
 	knownHashesRevision int
 	cachedMapRevision   int
 	cachedMap           map[int64]string
-	idOffsets           map[int64]int64
+	idOffsets           vectorDiskOffsets
 	idOffsetsCount      int
 	savedMetadata       *vectorMetadataCommit
 
@@ -424,7 +424,6 @@ func NewVectorStore(cfg VectorStoreConfig) (*VectorStore, error) {
 		deletedIDs:        map[int64]struct{}{},
 		cachedMap:         map[int64]string{},
 		cachedMapRevision: -1,
-		idOffsets:         map[int64]int64{},
 		idOffsetsCount:    -1,
 		entries:           map[int64]vectorIndexEntry{},
 		vectorDtype:       VectorDtypeFloat32,
@@ -514,7 +513,7 @@ func (s *VectorStore) Close() error {
 
 // invalidateIDOffsets 让磁盘行号映射失效
 func (s *VectorStore) invalidateIDOffsets() {
-	s.idOffsets = map[int64]int64{}
+	s.idOffsets = vectorDiskOffsets{}
 	s.idOffsetsCount = -1
 }
 

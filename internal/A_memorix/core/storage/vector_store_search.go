@@ -1092,7 +1092,7 @@ func (s *VectorStore) IterVectorsByIDs(ids []string, batchSize int, fn func(batc
 		s.lock.Unlock()
 		return err
 	}
-	if len(s.idOffsets) == 0 {
+	if s.idOffsets.empty() {
 		s.lock.Unlock()
 		return nil
 	}
@@ -1109,7 +1109,7 @@ func (s *VectorStore) IterVectorsByIDs(ids []string, batchSize int, fn func(batc
 		if _, dup := seen[intID]; dup {
 			continue
 		}
-		diskRow, ok := s.idOffsets[intID]
+		diskRow, ok := s.idOffsets.row(intID)
 		if !ok {
 			continue
 		}
@@ -1180,7 +1180,7 @@ func (s *VectorStore) FillVectorsByIDs(ids []string, typedPrefix string, dst []f
 		s.lock.Unlock()
 		return err
 	}
-	if len(s.idOffsets) == 0 {
+	if s.idOffsets.empty() {
 		s.lock.Unlock()
 		return nil
 	}
@@ -1198,7 +1198,7 @@ func (s *VectorStore) FillVectorsByIDs(ids []string, typedPrefix string, dst []f
 		if _, deleted := s.deletedIDs[intID]; deleted {
 			return 0, 0, false
 		}
-		diskRow, ok := s.idOffsets[intID]
+		diskRow, ok := s.idOffsets.row(intID)
 		if !ok {
 			return 0, 0, false
 		}
@@ -1283,7 +1283,7 @@ func (s *VectorStore) AccumulateDeconedWeightedByIDs(
 		s.lock.Unlock()
 		return err
 	}
-	if len(s.idOffsets) == 0 {
+	if s.idOffsets.empty() {
 		s.lock.Unlock()
 		return nil
 	}
@@ -1300,7 +1300,7 @@ func (s *VectorStore) AccumulateDeconedWeightedByIDs(
 		if _, deleted := s.deletedIDs[intID]; deleted {
 			continue
 		}
-		diskRow, ok := s.idOffsets[intID]
+		diskRow, ok := s.idOffsets.row(intID)
 		if !ok {
 			continue
 		}
@@ -1453,7 +1453,7 @@ func (s *VectorStore) ensureIDOffsetsLocked() error {
 		return err
 	}
 	if !binExists && !idsExists {
-		s.idOffsets = map[int64]int64{}
+		s.idOffsets = vectorDiskOffsets{}
 		s.idOffsetsCount = 0
 		return nil
 	}
@@ -1472,12 +1472,9 @@ func (s *VectorStore) ensureIDOffsetsLocked() error {
 	if err != nil {
 		return err
 	}
-	offsets := make(map[int64]int64, len(rawIDs))
-	for offset, intID := range rawIDs {
-		if _, duplicate := offsets[intID]; duplicate {
-			return fmt.Errorf("向量磁盘文件存在重复 int64 ID: %d", intID)
-		}
-		offsets[intID] = int64(offset)
+	offsets, err := newVectorDiskOffsets(rawIDs)
+	if err != nil {
+		return err
 	}
 	s.idOffsets = offsets
 	s.idOffsetsCount = len(rawIDs)
@@ -1493,12 +1490,12 @@ func (s *VectorStore) readPersistedVectorsLocked(intIDs map[int64]struct{}) (map
 	if err := s.ensureIDOffsetsLocked(); err != nil {
 		return nil, err
 	}
-	if len(s.idOffsets) == 0 {
+	if s.idOffsets.empty() {
 		return result, nil
 	}
 	tasks := make([]diskRowTask, 0, len(intIDs))
 	for intID := range intIDs {
-		diskRow, ok := s.idOffsets[intID]
+		diskRow, ok := s.idOffsets.row(intID)
 		if !ok {
 			continue
 		}
