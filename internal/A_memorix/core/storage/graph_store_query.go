@@ -340,6 +340,10 @@ func (g *GraphStore) FindPaths(startNode, endNode string, maxDepth int, maxPaths
 			break
 		}
 		expansions++
+		// 边界节点仍计入预算，但不需要生成一定会被深度检查丢弃的子路径。
+		if len(path) == maxDepth+1 {
+			continue
+		}
 
 		neighbors := g.rowNeighborIndices(g.adjacency, current.node, g.matrixFormat != SparseMatrixFormatCSR)
 		if g.adjacencyT != nil {
