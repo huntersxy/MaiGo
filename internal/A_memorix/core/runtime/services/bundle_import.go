@@ -49,6 +49,9 @@ func (s *BundleAdminService) loadBundle(path string) (*loadedBundle, error) {
 	}
 	members := map[string]bool{}
 	raw := map[string][]byte{}
+	digests := make(map[string]string, len(reader.File))
+	hash := sha256.New()
+	chunk := make([]byte, bundleReadChunkSize)
 	var total int64
 	for _, entry := range reader.File {
 		name := entry.Name
@@ -67,11 +70,24 @@ func (s *BundleAdminService) loadBundle(path string) (*loadedBundle, error) {
 			return nil, fmt.Errorf("记忆包包含非法文件路径: %s", name)
 		}
 		members[name] = true
-		content, readErr := s.readBundleMember(entry)
-		if readErr != nil {
-			return nil, readErr
+		switch name {
+		case "manifest.json", "knowledge.json", "checksums.json", "state.json", "images.json":
+			var buffer bytes.Buffer
+			if err := copyBundleMember(entry, &buffer, chunk); err != nil {
+				return nil, err
+			}
+			raw[name] = buffer.Bytes()
+			if name != "checksums.json" {
+				digests[name] = sha256Hex(raw[name])
+			}
+		default:
+			// 二进制成员只校验摘要，安装时再按需载入。
+			hash.Reset()
+			if err := copyBundleMember(entry, hash, chunk); err != nil {
+				return nil, err
+			}
+			digests[name] = hex.EncodeToString(hash.Sum(nil))
 		}
-		raw[name] = content
 	}
 	for _, required := range []string{"manifest.json", "knowledge.json", "checksums.json"} {
 		if !members[required] {
@@ -165,8 +181,7 @@ func (s *BundleAdminService) loadBundle(path string) (*loadedBundle, error) {
 		return nil, fmt.Errorf("checksums.json 未完整覆盖记忆包成员: %s", strings.Join(parts, "; "))
 	}
 	for name := range expected {
-		sum := sha256.Sum256(raw[name])
-		if declared[name] != hex.EncodeToString(sum[:]) {
+		if declared[name] != digests[name] {
 			return nil, fmt.Errorf("记忆包校验失败: %s", name)
 		}
 	}
@@ -289,36 +304,46 @@ func (s *BundleAdminService) readValidatedBundleMember(loaded *loadedBundle, mem
 	return content, nil
 }
 
+const bundleReadChunkSize = 1024 * 1024
+
 // readBundleMember 逐块读取成员并校验长度
 func (s *BundleAdminService) readBundleMember(entry *zip.File) ([]byte, error) {
+	var buffer bytes.Buffer
+	if err := copyBundleMember(entry, &buffer, make([]byte, bundleReadChunkSize)); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
+func copyBundleMember(entry *zip.File, destination io.Writer, chunk []byte) error {
 	reader, err := entry.Open()
 	if err != nil {
-		return nil, fmt.Errorf("记忆包在安装前已损坏")
+		return fmt.Errorf("记忆包在安装前已损坏")
 	}
 	defer reader.Close()
-	buffer := &bytes.Buffer{}
-	chunk := make([]byte, 1024*1024)
 	var length int64
 	for {
 		n, readErr := reader.Read(chunk)
 		if n > 0 {
 			length += int64(n)
 			if length > MaxBundleMemberBytes {
-				return nil, fmt.Errorf("记忆包成员解压长度异常或超过限制: %s", entry.Name)
+				return fmt.Errorf("记忆包成员解压长度异常或超过限制: %s", entry.Name)
 			}
-			buffer.Write(chunk[:n])
+			if _, err := destination.Write(chunk[:n]); err != nil {
+				return err
+			}
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			return nil, fmt.Errorf("记忆包在安装前已损坏")
+			return fmt.Errorf("记忆包在安装前已损坏")
 		}
 	}
 	if entry.UncompressedSize64 > 0 && uint64(length) != entry.UncompressedSize64 {
-		return nil, fmt.Errorf("记忆包成员解压长度异常: %s", entry.Name)
+		return fmt.Errorf("记忆包成员解压长度异常: %s", entry.Name)
 	}
-	return buffer.Bytes(), nil
+	return nil
 }
 
 // bundleFormatVersion 对齐 Python int(manifest.get("format_version", 0) or 0)
