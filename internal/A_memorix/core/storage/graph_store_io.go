@@ -417,9 +417,15 @@ func (g *GraphStore) Load(dataDir string) error {
 		if raw, ok := metadata["edge_hash_map"]; ok {
 			if metadataMap, ok := raw.(map[string]any); ok {
 				keys := make([]string, 0, len(metadataMap))
-				for key := range metadataMap {
+				singleCount := 0
+				for key, raw := range metadataMap {
 					keys = append(keys, key)
+					if values, isList := raw.([]any); !isList || len(values) == 1 {
+						singleCount++
+					}
 				}
+				edgeMap = newEdgeHashIndex(singleCount)
+				edgeOrder = make([]edgeKey, 0, len(keys))
 				sort.Strings(keys)
 				for _, keyText := range keys {
 					key, ok, err := parseEdgeMapKey(keyText)
@@ -429,10 +435,14 @@ func (g *GraphStore) Load(dataDir string) error {
 					if !ok {
 						continue
 					}
-					hashes := edgeHashMapValues(metadataMap[keyText])
 					var set edgeHashSet
-					for _, hash := range hashes {
-						set = set.add(hash)
+					switch raw := metadataMap[keyText].(type) {
+					case []any:
+						for _, hash := range raw {
+							set = set.add(edgeHashValueString(hash))
+						}
+					default:
+						set = set.add(edgeHashValueString(raw))
 					}
 					if _, exists := edgeMap.get(key); !exists {
 						edgeOrder = append(edgeOrder, key)
@@ -704,21 +714,47 @@ func edgeMapDBPath(dataDir string) string {
 
 // readJSONObject 读取 JSON 对象，非对象时显式报错
 func readGraphJSONObject(path string) (map[string]any, error) {
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取 JSON 元数据失败: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	defer file.Close()
+	decoder := json.NewDecoder(file)
 	decoder.UseNumber()
 	var payload any
 	if err := decoder.Decode(&payload); err != nil {
 		return nil, fmt.Errorf("解析 JSON 元数据失败: %w", err)
 	}
-	normalized, ok := normalizeJSONNumbers(payload).(map[string]any)
+	metadata, ok := payload.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("JSON 元数据必须是对象: %s", path)
 	}
-	return normalized, nil
+	normalizeOwnedGraphJSON(metadata)
+	return metadata, nil
+}
+
+// normalizeOwnedGraphJSON 直接转换解码器独占的标量，不复制对象和数组。
+func normalizeOwnedGraphJSON(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			switch n := item.(type) {
+			case json.Number:
+				v[key] = normalizeJSONNumbers(n)
+			case map[string]any, []any:
+				normalizeOwnedGraphJSON(item)
+			}
+		}
+	case []any:
+		for i, item := range v {
+			switch n := item.(type) {
+			case json.Number:
+				v[i] = normalizeJSONNumbers(n)
+			case map[string]any, []any:
+				normalizeOwnedGraphJSON(item)
+			}
+		}
+	}
 }
 
 // writeJSONObject 原子写入 JSON 对象，格式对齐 Python 的 indent=2、sort_keys=True
@@ -828,16 +864,15 @@ func metadataBool(metadata map[string]any, key string) bool {
 
 // parseEdgeMapKey 解析 "src,dst" 形式的边映射键
 func parseEdgeMapKey(text string) (edgeKey, bool, error) {
-	token := strings.Trim(text, "()")
-	if !strings.Contains(token, ",") {
+	from, to, ok := strings.Cut(strings.Trim(text, "()"), ",")
+	if !ok {
 		return edgeKey{}, false, nil
 	}
-	parts := strings.SplitN(token, ",", 2)
-	src, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	src, err := strconv.Atoi(strings.TrimSpace(from))
 	if err != nil {
 		return edgeKey{}, false, fmt.Errorf("解析图边映射键失败: %s", text)
 	}
-	dst, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	dst, err := strconv.Atoi(strings.TrimSpace(to))
 	if err != nil {
 		return edgeKey{}, false, fmt.Errorf("解析图边映射键失败: %s", text)
 	}
