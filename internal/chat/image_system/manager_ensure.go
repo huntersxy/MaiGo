@@ -35,10 +35,7 @@ func (m *Manager) EnsureImageSaved(ctx context.Context, imageBytes []byte) (*Man
 		}
 		if !record.NoFileFlag && fileExists(path) {
 			zap.L().Info("图片已存在于数据库中", zap.String("hash", hash))
-			now := m.now()
-			record.LastUsedTime = &now
-			record.QueryCount++
-			if err := m.store.Save(ctx, record); err != nil {
+			if err := m.store.TouchImage(ctx, record.ID, m.now()); err != nil {
 				return nil, err
 			}
 			return m.managedFromRecord(record)
