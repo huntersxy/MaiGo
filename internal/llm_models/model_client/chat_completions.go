@@ -11,6 +11,7 @@ package model_client
 // 多媒体块折叠为文本）以 MaiBot 原版实现为准。
 
 import (
+	"bytes"
 	"bufio"
 	"context"
 	"errors"
@@ -286,7 +287,7 @@ func (c *chatCompletionsClient) newRequest(ctx context.Context, payload map[stri
 	if err != nil {
 		return nil, &ParseError{Message: "序列化 Chat Completions 请求失败", Err: err}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), bytes.NewReader(body))
 	if err != nil {
 		return nil, &NetworkError{Message: "创建 Chat Completions 请求失败", Err: err}
 	}

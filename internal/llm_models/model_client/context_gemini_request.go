@@ -5,7 +5,6 @@ package model_client
 // 连续 assistant/function call 合并为 model content；Reasoning 与 Provider Activity 不写回历史
 
 import (
-	"encoding/base64"
 	"fmt"
 	"strings"
 
@@ -230,7 +229,7 @@ func geminiContextMediaPart(media ContextMedia) (map[string]any, error) {
 		}
 	}
 	if media.Base64Data != "" {
-		if _, err := base64.StdEncoding.DecodeString(media.Base64Data); err != nil {
+		if err := validateGeminiMediaBase64(media.Base64Data); err != nil {
 			return nil, fmt.Errorf("Gemini %s 媒体 base64 解码失败: %w", kind, err)
 		}
 		return map[string]any{"inlineData": map[string]any{"mimeType": mimeType, "data": media.Base64Data}}, nil
@@ -248,7 +247,7 @@ func geminiContextImagePart(part ContextContentPart) (map[string]any, error) {
 	if strings.TrimSpace(part.ImageBase64) == "" {
 		return nil, nil
 	}
-	if _, err := base64.StdEncoding.DecodeString(part.ImageBase64); err != nil {
+	if err := validateGeminiMediaBase64(part.ImageBase64); err != nil {
 		// Python gemini_client.py:169-193 直接 base64.b64decode，异常经 :1134-1156 归为 NetworkConnectionError
 		return nil, &NetworkError{Message: fmt.Sprintf("Gemini 图片 base64 解码失败: %v", err), Err: err}
 	}

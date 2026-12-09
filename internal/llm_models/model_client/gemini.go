@@ -12,6 +12,7 @@ package model_client
 // MaiBot 原版实现为准。
 
 import (
+	"bytes"
 	"bufio"
 	"context"
 	"encoding/base64"
@@ -215,7 +216,7 @@ func (c *geminiClient) post(parentCtx, reqCtx context.Context, modelName string,
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, reqURL, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, reqURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, &NetworkError{Message: "创建 Gemini 请求失败", Err: err}
 	}
@@ -245,7 +246,7 @@ func (c *geminiClient) openStream(parentCtx, reqCtx context.Context, modelName s
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, reqURL, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, reqURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, &NetworkError{Message: "创建 Gemini 流式请求失败", Err: err}
 	}
