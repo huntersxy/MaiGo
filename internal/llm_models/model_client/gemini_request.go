@@ -610,7 +610,7 @@ func geminiImagePart(image *schema.UserInputImage) (map[string]any, error) {
 	}
 	mimeType := geminiNormalizeImageMIME(image.MIMEType)
 	if data := strings.TrimSpace(image.Base64Data); data != "" {
-		if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+		if err := validateGeminiMediaBase64(data); err != nil {
 			// Python gemini_client.py:169-193 直接 base64.b64decode，异常经 :1134-1156 归为 NetworkConnectionError
 			return nil, &NetworkError{Message: fmt.Sprintf("Gemini 图片 base64 解码失败: %v", err), Err: err}
 		}
