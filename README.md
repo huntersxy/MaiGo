@@ -75,6 +75,7 @@ Platform IO 中的插件网关驱动负责路由与投递，插件宿主管理�
 - **表达方式召回：最大边际相关性（MMR）**。Jaime Carbonell、Jade Goldstein，[*The Use of MMR, Diversity-Based Reranking for Reordering Documents and Producing Summaries*](https://doi.org/10.1145/290941.291025)，SIGIR 1998。[MaiGo 实现](./internal/chat/replyer/expressionvector/expression_vector_mmr.go)用 MMR 对候选表达去冗余，并通过延迟计算相似度惩罚保持逐轮选择结果（[#38](https://github.com/huntersxy/MaiGo/pull/38)）。
 - **A_Memorix 主题图：Aho–Corasick 多模式匹配**。Alfred V. Aho、Margaret J. Corasick，[*Efficient String Matching: An Aid to Bibliographic Search*](https://doi.org/10.1145/360825.360855)，CACM 1975。[MaiGo 实现](./internal/A_memorix/core/retrieval/topic_graph_aho.go)用连续数组存储自动机的转移和输出（[#37](https://github.com/huntersxy/MaiGo/pull/37)）。
 - **A_Memorix 图检索：个性化 PageRank（PPR）**。Glen Jeh、Jennifer Widom，[*Scaling Personalized Web Search*](https://doi.org/10.1145/775152.775191)，WWW 2003。[MaiGo 实现](./internal/A_memorix/core/retrieval/pagerank.go)以查询实体为种子，用幂迭代计算图相关性。排队和求解共用超时预算（[#40](https://github.com/huntersxy/MaiGo/pull/40)），不改变求解方法。
+- **A_Memorix 大图 PageRank：GraphCSR 度数分组**。Xinbiao Gan 等，[*GraphCSR: A Space and Time-Efficient Sparse Matrix Representation for Web-scale Graph Processing*](https://doi.org/10.1145/3696410.3714833)，WWW 2025。[MaiGo 实现](./internal/A_memorix/core/storage/graph_store_algorithm.go)在 32,768 至 65,536 节点且边数至少为节点数两倍的全图中按入度分组，以更小的行元数据为启用条件，保留原浮点求和次序；局部子图路径和磁盘格式不变。
 
 ## 贡献
 

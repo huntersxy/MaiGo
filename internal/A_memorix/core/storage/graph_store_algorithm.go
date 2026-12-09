@@ -11,11 +11,22 @@ import (
 	"go.uber.org/zap"
 )
 
+// degreeGroupedPageRankMinNodes 避免分组开销落在小图；上限由 uint16 节点编号决定。
+const degreeGroupedPageRankMinNodes = 32768
+
+// prDegreeGroup 保存同入度行的起止位置与连续边数组的起点。
+type prDegreeGroup struct {
+	degree, firstRow, endRow, firstEdge int32
+}
+
 type prCSRTransition struct {
-	n       int
-	indptr  []int32
-	srcIdx  []int32
-	weights []float32
+	n         int
+	indptr    []int32
+	srcIdx    []int32
+	srcShort  []uint16
+	groupRows []uint16
+	groups    []prDegreeGroup
+	weights   []float32
 }
 
 func (g *GraphStore) ensurePageRankTransition(ctx context.Context) (*prCSRTransition, error) {
@@ -49,14 +60,52 @@ func (g *GraphStore) ensurePageRankTransition(ctx context.Context) (*prCSRTransi
 			totalNNZ++
 		}
 	}
-	indptr := make([]int32, n+1)
-	for i := 0; i < n; i++ {
-		indptr[i+1] = indptr[i] + counts[i]
-	}
-	srcIdx := make([]int32, totalNNZ)
-	weights := make([]float32, totalNNZ)
+	var tr prCSRTransition
+	tr.n = n
+	tr.weights = make([]float32, totalNNZ)
 	cursor := make([]int32, n)
-	copy(cursor, indptr[:n])
+	if n >= degreeGroupedPageRankMinNodes && n <= 1<<16 && totalNNZ >= 2*n {
+		degreeCount := make(map[int32]int32)
+		for _, degree := range counts {
+			degreeCount[degree]++
+		}
+		// 行排列与分组元数据必须比普通 CSR 的行偏移表更小。
+		if len(degreeCount)*16+n*2 < (n+1)*4 {
+			degrees := make([]int32, 0, len(degreeCount))
+			for degree := range degreeCount {
+				degrees = append(degrees, degree)
+			}
+			sort.Slice(degrees, func(i, j int) bool { return degrees[i] < degrees[j] })
+			tr.groups = make([]prDegreeGroup, len(degrees))
+			tr.groupRows = make([]uint16, n)
+			tr.srcShort = make([]uint16, totalNNZ)
+			var row, edge int32
+			for i, degree := range degrees {
+				number := degreeCount[degree]
+				tr.groups[i] = prDegreeGroup{degree, row, row + number, edge}
+				degreeCount[degree] = int32(i)
+				row += number
+				edge += number * degree
+			}
+			next := make([]int32, len(degrees))
+			for target, degree := range counts {
+				i := degreeCount[degree]
+				group := tr.groups[i]
+				position := next[i]
+				tr.groupRows[group.firstRow+position] = uint16(target)
+				cursor[target] = group.firstEdge + position*degree
+				next[i]++
+			}
+		}
+	}
+	if tr.groups == nil {
+		tr.indptr = make([]int32, n+1)
+		tr.srcIdx = make([]int32, totalNNZ)
+		for i := 0; i < n; i++ {
+			tr.indptr[i+1] = tr.indptr[i] + counts[i]
+		}
+		copy(cursor, tr.indptr[:n])
+	}
 	for source := 0; source < adjacency.size; source++ {
 		if source&255 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -69,19 +118,18 @@ func (g *GraphStore) ensurePageRankTransition(ctx context.Context) (*prCSRTransi
 			}
 			pos := cursor[target]
 			cursor[target] = pos + 1
-			srcIdx[pos] = int32(source)
-			weights[pos] = entry.weight * inv
+			if tr.groups == nil {
+				tr.srcIdx[pos] = int32(source)
+			} else {
+				tr.srcShort[pos] = uint16(source)
+			}
+			tr.weights[pos] = entry.weight * inv
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	g.prTransition = &prCSRTransition{
-		n:       n,
-		indptr:  indptr,
-		srcIdx:  srcIdx,
-		weights: weights,
-	}
+	g.prTransition = &tr
 	g.prTransitionRev = g.graphRevision
 	return g.prTransition, nil
 }
@@ -155,18 +203,41 @@ func (g *GraphStore) ComputePageRankContext(ctx context.Context, personalization
 	converged := false
 	for iteration := 0; iteration < maxIter; iteration++ {
 		var currentSum float64
-		for target := 0; target < n; target++ {
-			if target&255 == 0 && ctx.Err() != nil {
-				return nil, ctx.Err()
+		if tr.groups == nil {
+			for target := 0; target < n; target++ {
+				if target&255 == 0 && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				var total float64
+				start, end := indptr[target], indptr[target+1]
+				for pos := start; pos < end; pos++ {
+					total += float64(weights[pos]) * p[srcIdx[pos]]
+				}
+				val := alpha*total + oneMinusAlpha*pOrig[target]
+				pNew[target] = val
+				currentSum += val
 			}
-			var total float64
-			start, end := indptr[target], indptr[target+1]
-			for pos := start; pos < end; pos++ {
-				total += float64(weights[pos]) * p[srcIdx[pos]]
+		} else {
+			for _, group := range tr.groups {
+				pos := group.firstEdge
+				for row := group.firstRow; row < group.endRow; row++ {
+					if row&255 == 0 && ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					target := tr.groupRows[row]
+					var total float64
+					end := pos + group.degree
+					for ; pos < end; pos++ {
+						total += float64(weights[pos]) * p[tr.srcShort[pos]]
+					}
+					val := alpha*total + oneMinusAlpha*pOrig[target]
+					pNew[target] = val
+				}
 			}
-			val := alpha*total + oneMinusAlpha*pOrig[target]
-			pNew[target] = val
-			currentSum += val
+			// 在原节点顺序求和，保持浮点舍入与普通 CSR 一致。
+			for _, v := range pNew {
+				currentSum += v
+			}
 		}
 		if currentSum < 1.0 {
 			diff := 1.0 - currentSum
