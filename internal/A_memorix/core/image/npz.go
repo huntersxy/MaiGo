@@ -81,11 +81,7 @@ func decodeImageVectorsNPZ(payload []byte) (*imageVectorsNPZ, error) {
 			result.IDs = ids
 			foundIDs = true
 		case "vectors":
-			data, readErr := readZipEntry(file)
-			if readErr != nil {
-				return nil, readErr
-			}
-			decoded, decodeErr := decodeFloatNPY(data)
+			decoded, decodeErr := readFloatZipEntry(file)
 			if decodeErr != nil {
 				return nil, decodeErr
 			}
@@ -100,6 +96,90 @@ func decodeImageVectorsNPZ(payload []byte) (*imageVectorsNPZ, error) {
 		return nil, fmt.Errorf("记忆包图片向量缺少 ids 或 vectors 数组")
 	}
 	return result, nil
+}
+
+// readFloatZipEntry 分块解码常规 C-order 浮点数组，避免保留完整的解压字节副本。
+func readFloatZipEntry(file *zip.File) (parsedFloatNPY, error) {
+	if decoded, ok, err := streamFloatZipEntry(file); err != nil || ok {
+		return decoded, err
+	}
+	data, err := readZipEntry(file)
+	if err != nil {
+		return parsedFloatNPY{}, err
+	}
+	return decodeFloatNPY(data)
+}
+
+func streamFloatZipEntry(file *zip.File) (parsedFloatNPY, bool, error) {
+	var result parsedFloatNPY
+	handle, err := file.Open()
+	if err != nil {
+		return result, false, err
+	}
+	defer handle.Close()
+
+	var prefix [12]byte
+	if _, err := io.ReadFull(handle, prefix[:10]); err != nil {
+		return result, false, nil
+	}
+	if string(prefix[:6]) != "\x93NUMPY" {
+		return result, false, nil
+	}
+	offset, headerLen := 10, int(binary.LittleEndian.Uint16(prefix[8:10]))
+	switch prefix[6] {
+	case 1:
+	case 2, 3:
+		if _, err := io.ReadFull(handle, prefix[offset:]); err != nil {
+			return result, false, nil
+		}
+		offset, headerLen = 12, int(binary.LittleEndian.Uint32(prefix[8:12]))
+	default:
+		return result, false, nil
+	}
+	if headerLen < 0 || headerLen > 64*1024 || uint64(offset+headerLen) > file.UncompressedSize64 {
+		return result, false, nil
+	}
+	header := make([]byte, offset+headerLen)
+	copy(header, prefix[:offset])
+	if _, err := io.ReadFull(handle, header[offset:]); err != nil {
+		return result, false, nil
+	}
+	descr, fortran, shape, _, err := parseNPYParts(header)
+	if err != nil || fortran || len(shape) != 2 || descr != "<f4" {
+		return result, false, nil
+	}
+	rows, cols := shape[0], shape[1]
+	available := (file.UncompressedSize64 - uint64(len(header))) / 4
+	const chunkBytes = 128 * 1024
+	if rows <= 0 || cols <= 0 || cols > chunkBytes/4 || uint64(rows) > available/uint64(cols) {
+		return result, false, nil
+	}
+	// 只在对应的数据读完后分配该批向量，不根据 ZIP 声明的大小提前申请。
+	rowsPerChunk := min(rows, chunkBytes/(cols*4))
+	raw := make([]byte, rowsPerChunk*cols*4)
+	vectors := make([][]float32, 0, min(rows, 1024))
+	for len(vectors) < rows {
+		count := min(rows-len(vectors), rowsPerChunk)
+		n := count * cols
+		data := raw[:n*4]
+		if _, err := io.ReadFull(handle, data); err != nil {
+			return result, false, err
+		}
+		floats := make([]float32, n)
+		for j := range floats {
+			floats[j] = math.Float32frombits(binary.LittleEndian.Uint32(data[j*4:]))
+		}
+		for row := 0; row < count; row++ {
+			start := row * cols
+			vectors = append(vectors, floats[start:start+cols:start+cols])
+		}
+	}
+	// 读到 EOF 才能完成 ZIP CRC 检查。
+	if _, err := io.Copy(io.Discard, handle); err != nil {
+		return result, false, err
+	}
+	result = parsedFloatNPY{rows: rows, cols: cols, twoDimensional: true, vectors: vectors}
+	return result, true, nil
 }
 
 // readZipEntry 读取压缩包成员
