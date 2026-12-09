@@ -256,12 +256,17 @@ func (c *chatCompletionsClient) buildRequestBodyFromContextItems(items []Context
 	}
 
 	sentLegacyMaxTokens := false
-	_, hasExtraMaxTokens := extraBody["max_tokens"]
+	extraMaxTokens, hasExtraMaxTokens := extraBody["max_tokens"]
 	_, hasExtraMaxCompletion := extraBody["max_completion_tokens"]
 	if useMaxCompletionTokens {
 		delete(extraBody, "max_tokens")
-		if !hasExtraMaxCompletion && options != nil && options.MaxTokens != nil {
-			extraBody["max_completion_tokens"] = *options.MaxTokens
+		if !hasExtraMaxCompletion {
+			switch {
+			case hasExtraMaxTokens:
+				extraBody["max_completion_tokens"] = extraMaxTokens
+			case options != nil && options.MaxTokens != nil:
+				extraBody["max_completion_tokens"] = *options.MaxTokens
+			}
 		}
 	} else if options != nil && options.MaxTokens != nil && !hasExtraMaxTokens && !hasExtraMaxCompletion {
 		body["max_tokens"] = *options.MaxTokens

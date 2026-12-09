@@ -3,6 +3,7 @@ package imagesystem
 import (
 	"context"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -55,6 +56,37 @@ func (s *GORMStore) Save(ctx context.Context, record *ImageRecord) error {
 		return errors.New("图片记录不能为空")
 	}
 	return s.db.WithContext(ctx).Save(record).Error
+}
+
+// TouchImage 更新访问计数，不覆盖异步写入的识图描述。
+func (s *GORMStore) TouchImage(ctx context.Context, id uint, at time.Time) error {
+	result := s.db.WithContext(ctx).Model(&ImageRecord{}).Where("id = ? AND image_type = ?", id, ImageTypeImage).
+		Updates(map[string]any{
+			"last_used_time": at,
+			"query_count":    gorm.Expr("query_count + 1"),
+			"is_registered":  false,
+			"register_time":  nil,
+		})
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
+}
+
+// SaveImageDescription 更新识图结果，不回写模型调用期间发生变化的访问计数。
+func (s *GORMStore) SaveImageDescription(ctx context.Context, id uint, description string, processed bool, at time.Time) error {
+	result := s.db.WithContext(ctx).Model(&ImageRecord{}).Where("id = ? AND image_type = ?", id, ImageTypeImage).
+		Updates(map[string]any{
+			"description":    description,
+			"vlm_processed":  processed,
+			"last_used_time": at,
+			"is_registered":  false,
+			"register_time":  nil,
+		})
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // Delete 按主键删除图片记录
