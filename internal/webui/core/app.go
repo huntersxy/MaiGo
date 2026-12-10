@@ -235,6 +235,7 @@ func (a *App) routes() http.Handler {
 	dashboardDir, dashboardMounted := dashboardstatic.ResolveRoot(strings.TrimSpace(os.Getenv("MAIBOT_INSTANCE_DIR")))
 	r.Get("/robots.txt", a.handleRobotsTxt)
 	r.Get("/health", a.handleHealth)
+	mountWorkerOps(r)
 	r.HandleFunc("/_maim/ws", a.serveMaim(a.maimLegacy))
 	r.HandleFunc("/_maim/api", a.serveMaim(a.maimAPI))
 	r.Post("/_host/console", a.handleHostConsole)

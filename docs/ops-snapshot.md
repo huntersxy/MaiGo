@@ -1,0 +1,23 @@
+# 只读运维快照
+
+`GET /api/host/ops/v1/snapshot` 走宿主已有的 HTTP 监听，不开新端口，不需要 SSH 或 Dashboard 会话。它不发模型请求，不读取聊天正文、配置、日志或账号标识，不创建任务，也不写数据库。对单个 Host 只允许一个正在采集的请求，最多采集 8 个已就绪的 Worker；采样缺失数见 `missing_workers`。返回 200 表示宿主返回了快照，不等于 Bot 或模型可用。
+
+## 启用
+
+默认关闭，未配置或格式错误的凭证返回 404。为宿主服务生成独立随机 32 字节（例如 `openssl rand -hex 32`），将 64 位小写十六进制字符串放入仅服务管理员可读的环境配置 `MAIGO_OPS_READ_TOKEN`。不要使用 Dashboard 密码、模型密钥或 URL 查询参数。服务重启后生效；清除变量并重启可撤销，换值并重启可轮换。Worker IPC 使用单独派生的凭证，该公开 API 密钥不会由宿主传给 Worker。
+
+远程访问使用 HTTPS，并在反向代理上只放行这个精确路径给受信网络或访问控制层，不要记录 Authorization 请求头，也不要启用缓存。其余路径仍按原有权限处理。普通请求不带 Cookie，只带 Authorization 头：
+
+```http
+GET /api/host/ops/v1/snapshot HTTP/1.1
+Authorization: Bearer <只读凭证>
+```
+
+## 比较效果
+
+- `revision` 是运行二进制内的构建提交，未注入时可为空。Worker 的 `started_at` 用于识别重启；等待 Worker 就绪再采集。变更版本或重启后重新保存基线。
+- `inbound` / `outbound` 是 Worker 启动后的入站消息和成功发送的消息段数。用两次快照的差值看区间，不是群聊数或会话数。
+- `model_calls` / `replyer_calls` 是全部 / Replyer 的实际模型**尝试**，含失败和重试；不是用户请求数。成功请求的时延包含完整返回，平均值可用 `successful_duration_ms_sum` 的差值除以成功数差值。时延分桶是互斥桶，最后一个桶大于所有上界；两次快照相减后可估算 p95 所落的桶。它不是模型首字、QQ 首条消息时延或模型推理纯耗时。
+- `usage_samples`、`cache_reported_samples` 给出对应数据的覆盖数。用量与 `estimated_cost` 按现有 MaiGo 用量链路与配置定价累计；估算金额不是供应商账单，未上报的缓存命中不会凭空补齐。
+- `cgroup_v2_memory` 仅在当前进程的非根 cgroup v2 内存文件可用时提供。它是当前 cgroup（可能含多个进程）的内存总量，不是 Go 堆；峰值可跨同一 cgroup 内的进程重启。
+- 若 `missing_workers` 不为零、Worker 被替换、版本或启动时间有变，不要直接将两份多 Worker 汇总相减。需要历史时，由调用方保存快照；该接口不新增存储和后台采集。

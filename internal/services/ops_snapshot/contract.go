@@ -1,0 +1,94 @@
+// Package opssnapshot defines the opt-in, read-only Host/Worker snapshot contract.
+package opssnapshot
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"net/http"
+	"strings"
+)
+
+const (
+	TokenEnv       = "MAIGO_OPS_READ_TOKEN"
+	WorkerTokenEnv = "MAIGO_OPS_WORKER_TOKEN"
+	HostPath       = "/api/host/ops/v1/snapshot"
+	WorkerPath     = "/_host/ops/v1/snapshot"
+)
+
+func ValidToken(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	for i := range len(value) {
+		ch := value[i]
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// WorkerToken separates the IPC credential from the externally usable credential.
+func WorkerToken(hostToken string) string {
+	if !ValidToken(hostToken) {
+		return ""
+	}
+	digest := sha256.Sum256([]byte("MaiGo ops worker v1\x00" + hostToken))
+	return hex.EncodeToString(digest[:])
+}
+
+func Authorize(w http.ResponseWriter, r *http.Request, token string) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !ValidToken(token) {
+		http.NotFound(w, r)
+		return false
+	}
+	values := r.Header.Values("Authorization")
+	value := ""
+	if len(values) == 1 {
+		if candidate, ok := strings.CutPrefix(values[0], "Bearer "); ok {
+			value = candidate
+		}
+	}
+	if subtle.ConstantTimeCompare([]byte(value), []byte(token)) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if r.URL.RawQuery != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		http.Error(w, "query parameters and request bodies are not supported", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+const LatencyBucketCount = 12
+
+func LatencyBoundsMS() [LatencyBucketCount - 1]int64 {
+	return [...]int64{100, 250, 500, 1000, 2000, 3000, 5000, 10000, 20000, 60000, 120000}
+}
+
+type Model struct {
+	Attempts             uint64                     `json:"attempts"`
+	Failures             uint64                     `json:"failures"`
+	UsageSamples         uint64                     `json:"usage_samples"`
+	PromptTokens         int64                      `json:"prompt_tokens"`
+	CompletionTokens     int64                      `json:"completion_tokens"`
+	CacheHitTokens       int64                      `json:"cache_hit_tokens"`
+	CacheReportedSamples uint64                     `json:"cache_reported_samples"`
+	EstimatedCost        float64                    `json:"estimated_cost"`
+	SuccessfulDurationMS int64                      `json:"successful_duration_ms_sum"`
+	SuccessfulLatency    [LatencyBucketCount]uint64 `json:"successful_latency_buckets"`
+}
+
+type Worker struct {
+	Revision             string `json:"revision"`
+	StartedAt            string `json:"started_at"`
+	MessageCountersReady bool   `json:"message_counters_ready"`
+	Inbound              int64  `json:"inbound"`
+	Outbound             int64  `json:"outbound"`
+	All                  *Model `json:"model_calls,omitempty"`
+	Replyer              *Model `json:"replyer_calls,omitempty"`
+}

@@ -3,11 +3,13 @@ package modelstats
 import (
 	"context"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"MaiGo/internal/services/ops_snapshot"
 	statschema "MaiGo/internal/services/statistics/schema"
 
 	"github.com/cloudwego/eino/callbacks"
@@ -95,6 +97,9 @@ type ModelTaskUsageRecord struct {
 }
 
 type Recorder struct {
+	opsEnabled       bool
+	opsAll           opssnapshot.Model
+	opsReplyer       opssnapshot.Model
 	mu               sync.Mutex
 	pending          map[key]aggregate
 	pendingUsage     []usageRecord
@@ -108,7 +113,7 @@ type Recorder struct {
 var defaultRecorder atomic.Pointer[Recorder]
 
 func NewRecorder() *Recorder {
-	return &Recorder{pending: make(map[key]aggregate), stop: make(chan struct{}), done: make(chan struct{})}
+	return &Recorder{opsEnabled: opssnapshot.ValidToken(os.Getenv(opssnapshot.WorkerTokenEnv)), pending: make(map[key]aggregate), stop: make(chan struct{}), done: make(chan struct{})}
 }
 
 func SetDefault(recorder *Recorder) { defaultRecorder.Store(recorder) }
@@ -210,6 +215,12 @@ func (r *Recorder) RecordModelUsage(record ModelUsageRecord) {
 	seconds := math.RoundToEven(duration.Seconds()*1000) / 1000
 	k := key{Bucket: now.UTC().Truncate(time.Hour), Task: task, Model: model}
 	r.mu.Lock()
+	if r.opsEnabled {
+		recordOpsModel(&r.opsAll, record, duration.Milliseconds())
+		if task == "replyer" {
+			recordOpsModel(&r.opsReplyer, record, duration.Milliseconds())
+		}
+	}
 	item := r.pending[k]
 	item.RequestCount++
 	if record.Failed {
