@@ -20,7 +20,7 @@ func newImageCompressionRetryModel(inner model.AgenticModel) model.AgenticModel 
 	if inner == nil {
 		return nil
 	}
-	if _, ok := unwrapImageCompressionClient(inner).(interface{ usesBuiltinImageCompression() }); ok {
+	if _, ok := unwrapImageCompressionClient(inner).(interface{ UsesBuiltinImageCompression() }); ok {
 		return inner
 	}
 	return &imageCompressionRetryModel{inner: inner}
@@ -48,7 +48,7 @@ func imageCompressionRetryInput(err error, input []*schema.AgenticMessage, clien
 	if err == nil || client == nil {
 		return nil, false
 	}
-	if _, ok := unwrapImageCompressionClient(client).(interface{ usesBuiltinImageCompression() }); ok {
+	if _, ok := unwrapImageCompressionClient(client).(interface{ UsesBuiltinImageCompression() }); ok {
 		return nil, false
 	}
 	target, ok := imageCompressionTargetForError(err)

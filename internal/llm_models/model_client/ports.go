@@ -27,7 +27,7 @@ type Ports struct {
 	// NormalizeAgenticMessageImages 按模型限制改写 eino 消息里的图片，供 Responses 直接消费
 	NormalizeAgenticMessageImages func(messages []*schema.AgenticMessage, maxImages, maxSide, minSide int) []*schema.AgenticMessage
 	// CompressContextImages 按目标体积压缩图片，用于 413 重试
-	CompressContextImages func(items []ContextItem, targetSize int) []ContextItem
+	CompressContextImages func(items []ContextItem, targetSize int) ([]ContextItem, bool)
 	// ImageCompressionTargetForError 判断错误是否属于「图片过大」并给出目标体积
 	ImageCompressionTargetForError func(err error) (int, bool)
 	// CaptureRequestSnapshot 落盘失败请求快照
@@ -84,9 +84,9 @@ func agenticMessagesForConfig(input []*schema.AgenticMessage, cfg ModelConfig) [
 	return ports.NormalizeAgenticMessageImages(input, maxImages, maxSide, minSide)
 }
 
-func compressContextImages(items []ContextItem, targetSize int) []ContextItem {
+func compressContextImages(items []ContextItem, targetSize int) ([]ContextItem, bool) {
 	if ports.CompressContextImages == nil {
-		return items
+		return items, false
 	}
 	return ports.CompressContextImages(items, targetSize)
 }

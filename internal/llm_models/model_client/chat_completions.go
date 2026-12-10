@@ -58,8 +58,8 @@ type chatCompletionsClient struct {
 	cfg ModelConfig
 }
 
-// usesBuiltinImageCompression 标记 Chat Completions 已在客户端内处理 413/data URI 图片压缩重试
-func (*chatCompletionsClient) usesBuiltinImageCompression() {}
+// UsesBuiltinImageCompression 标记 Chat Completions 已在客户端内处理 413/data URI 图片压缩重试
+func (*chatCompletionsClient) UsesBuiltinImageCompression() {}
 
 // NewChatCompletionsClient 创建 Chat Completions AgenticModel
 func NewChatCompletionsClient(cfg ModelConfig) (model.AgenticModel, error) {

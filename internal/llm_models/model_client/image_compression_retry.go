@@ -11,7 +11,10 @@ func (c *chatCompletionsClient) imageCompressionRetryPayload(err error, items []
 	if !ok || len(items) == 0 {
 		return nil, nil, false, false
 	}
-	compressed := compressContextImages(items, targetSize)
+	compressed, changed := compressContextImages(items, targetSize)
+	if !changed {
+		return nil, nil, false, false
+	}
 	payload, sentLegacyMaxTokens, buildErr := c.buildRequestBodyFromContextItems(compressed, options, stream, c.requiresMaxCompletionTokens())
 	if buildErr != nil {
 		return nil, nil, false, false
