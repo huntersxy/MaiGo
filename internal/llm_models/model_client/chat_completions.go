@@ -11,8 +11,8 @@ package model_client
 // 多媒体块折叠为文本）以 MaiBot 原版实现为准。
 
 import (
-	"bytes"
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -203,31 +203,40 @@ func (c *chatCompletionsClient) Stream(ctx context.Context, input []*schema.Agen
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, nil, true, err)
 	}
 	finalPayload := payload
-	resp, err := c.openStream(ctx, payload)
+	var streamCtx context.Context
+	var cancel context.CancelFunc
+	open := func(body map[string]any) (*http.Response, error) {
+		streamCtx, cancel = c.requestContext(ctx)
+		resp, openErr := c.openStream(ctx, streamCtx, body)
+		if openErr != nil {
+			cancel()
+		}
+		return resp, openErr
+	}
+	resp, err := open(payload)
 	if err != nil {
 		if retryPayload, retryItems, retryLegacyMaxTokens, ok := c.imageCompressionRetryPayload(err, items, options, true); ok {
 			finalPayload = retryPayload
 			items = retryItems
 			sentLegacyMaxTokens = retryLegacyMaxTokens
-			resp, err = c.openStream(ctx, retryPayload)
+			resp, err = open(retryPayload)
 		}
 	}
 	if err != nil {
 		if retryPayload, ok := c.maxCompletionTokensRetryPayload(err, items, options, true, sentLegacyMaxTokens); ok {
 			finalPayload = retryPayload
-			resp, err = c.openStream(ctx, retryPayload)
+			resp, err = open(retryPayload)
 		}
 	}
 	if err != nil {
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, finalPayload, true, err)
 	}
 
-	streamCtx, cancel := c.requestContext(ctx)
 	reader, writer := schema.Pipe[*schema.AgenticMessage](chatStreamPipeBuffer)
 	go func() {
 		defer cancel()
 		defer resp.Body.Close()
-		pumpChatCompletionsStream(ctx, streamCtx, resp.Body, writer, newChatCompletionsStreamBuilder(c, options.MaxTokens, options.Tools, ChatToolChoiceValue(options), textToolCallOccupiedIDs(items), providerRequestID(resp.Header)))
+		pumpChatCompletionsStream(ctx, streamCtx, resp.Body, writer, newChatCompletionsStreamBuilder(c, options.MaxTokens, options.Tools, ChatToolChoiceValue(options), textToolCallOccupiedIDs(items), providerRequestID(resp.Header)), resp.ProtoMajor >= 2)
 	}()
 	stream := wrapAgenticStreamSnapshot(reader, func(streamErr error) error {
 		return c.snapshotFailure(ctx, recorder, started, input, options, finalPayload, true, streamErr)
@@ -327,25 +336,20 @@ func (c *chatCompletionsClient) post(ctx context.Context, payload map[string]any
 }
 
 // openStream 建立 SSE 连接；HTTP 非 2xx 与连接错误在建流阶段上抛
-func (c *chatCompletionsClient) openStream(ctx context.Context, payload map[string]any) (*http.Response, error) {
-	reqCtx, cancel := c.requestContext(ctx)
+func (c *chatCompletionsClient) openStream(ctx, reqCtx context.Context, payload map[string]any) (*http.Response, error) {
 	req, err := c.newRequest(reqCtx, payload, true)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		cancel()
 		return nil, c.transportError(ctx, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer cancel()
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, chatCompletionsHTTPError(resp.StatusCode, raw, resp.Header)
 	}
-	// 连接超时由流式读取阶段的 streamCtx 继续控制，此处不能 cancel
 	return resp, nil
 }
 
@@ -368,7 +372,7 @@ func chatCompletionsHTTPError(status int, raw []byte, header http.Header) error 
 // pumpChatCompletionsStream 读取 SSE 事件并逐块下发增量消息
 // parentCtx 是调用方上下文，streamCtx 是本次请求的 Provider 超时上下文；
 // 两者区分中断与 Provider 超时，后者按可重试网络错误上抛
-func pumpChatCompletionsStream(parentCtx, streamCtx context.Context, body io.Reader, writer *schema.StreamWriter[*schema.AgenticMessage], builder *chatCompletionsStreamBuilder) {
+func pumpChatCompletionsStream(parentCtx, streamCtx context.Context, body io.Reader, writer *schema.StreamWriter[*schema.AgenticMessage], builder *chatCompletionsStreamBuilder, stopAtDone bool) {
 	defer writer.Close()
 	reader := bufio.NewReaderSize(body, 64<<10)
 	for {
@@ -378,6 +382,12 @@ func pumpChatCompletionsStream(parentCtx, streamCtx context.Context, body io.Rea
 			recordStreamPartialOnAbort(parentCtx, err, builder.snapshotInterruptedOutput)
 			writer.Send(nil, err)
 			return
+		}
+		// HTTP/2 可以结束单条流而不丢失复用连接。HTTP/1.x 继续读到 EOF。
+		if stopAtDone {
+			if data, ok := strings.CutPrefix(line, chatSSEPrefix); ok && strings.TrimSpace(data) == "[DONE]" {
+				break
+			}
 		}
 		if chunk, ok := decodeChatCompletionsSSELine(line); ok {
 			message, hasOutput, err := builder.consume(chunk)
