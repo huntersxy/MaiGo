@@ -24,16 +24,16 @@ import (
 	"MaiGo/internal/llm_models/contract"
 )
 
-// CacheUsageEvent 是一次生成请求的缓存统计输入
+// CacheUsageEvent 是一次生成请求的缓存统计输入。BuildPromptText 在接收器筛选后同步调用。
 type CacheUsageEvent struct {
-	TaskName     string
-	RequestType  string
-	ModelName    string
-	SessionID    string
-	PromptTokens int64
-	HitTokens    int64
-	MissTokens   int64
-	PromptText   string
+	TaskName        string
+	RequestType     string
+	ModelName       string
+	SessionID       string
+	PromptTokens    int64
+	HitTokens       int64
+	MissTokens      int64
+	BuildPromptText func() string
 }
 
 type cacheUsageRecorderFunc func(CacheUsageEvent)
@@ -195,7 +195,7 @@ func recordGenerationCacheUsage(ctx context.Context, cfg ModelConfig, items []Co
 	emitCacheUsage(CacheUsageEvent{
 		TaskName: meta.TaskName, RequestType: meta.RequestType, ModelName: cfg.Model, SessionID: meta.SessionID,
 		PromptTokens: int64(usage.PromptTokens), HitTokens: hit, MissTokens: miss,
-		PromptText: buildCacheStatsPromptText(items, options, rawFormat),
+		BuildPromptText: func() string { return buildCacheStatsPromptText(items, options, rawFormat) },
 	})
 }
 
@@ -225,7 +225,9 @@ func wrapAgenticStreamCacheStats(reader *schema.StreamReader[*schema.AgenticMess
 			emitCacheUsage(CacheUsageEvent{
 				TaskName: meta.TaskName, RequestType: meta.RequestType, ModelName: collector.cfg.Model, SessionID: meta.SessionID,
 				PromptTokens: int64(collector.usage.PromptTokens), HitTokens: hit, MissTokens: miss,
-				PromptText: buildCacheStatsPromptText(collector.items, collector.options, collector.rawFormat),
+				BuildPromptText: func() string {
+					return buildCacheStatsPromptText(collector.items, collector.options, collector.rawFormat)
+				},
 			})
 		}
 		return nil, io.EOF
