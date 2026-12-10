@@ -390,15 +390,9 @@ func pumpChatCompletionsStream(parentCtx, streamCtx context.Context, body io.Rea
 			}
 		}
 		if chunk, ok := decodeChatCompletionsSSELine(line); ok {
-			message, hasOutput, err := builder.consume(chunk)
-			if err != nil {
+			if err := builder.consume(chunk); err != nil {
 				writer.Send(nil, err)
 				return
-			}
-			if hasOutput {
-				if writer.Send(message, nil) {
-					return
-				}
 			}
 		}
 		if readErr == io.EOF {
