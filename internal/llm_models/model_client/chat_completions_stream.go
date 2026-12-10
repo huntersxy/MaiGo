@@ -17,47 +17,6 @@ import (
 
 // ---------- 流式累积 ----------
 
-// chatStreamText 增量文本：去掉首部空白，尾部空白暂存到确认不是结尾再下发
-type chatStreamText struct {
-	builder strings.Builder
-	pending strings.Builder
-	started bool
-}
-
-func (t *chatStreamText) push(text string, flush bool) string {
-	if text != "" {
-		t.builder.WriteString(text)
-		t.pending.WriteString(text)
-	}
-	if text == "" && !flush {
-		return ""
-	}
-	raw := t.pending.String()
-	t.pending.Reset()
-	if !t.started {
-		raw = strings.TrimLeftFunc(raw, unicode.IsSpace)
-		if raw == "" {
-			return ""
-		}
-		t.started = true
-	}
-	trimmed := strings.TrimRightFunc(raw, unicode.IsSpace)
-	if trimmed != "" {
-		if !flush {
-			t.pending.WriteString(raw[len(trimmed):])
-		}
-		return trimmed
-	}
-	if !flush {
-		t.pending.WriteString(raw)
-	}
-	return ""
-}
-
-func (t *chatStreamText) value() string {
-	return strings.TrimSpace(t.builder.String())
-}
-
 type chatThinkState int
 
 const (
@@ -82,8 +41,8 @@ type chatCompletionsStreamBuilder struct {
 	model                string
 	finishReason         string
 	usage                *chatUsage
-	content              chatStreamText
-	reasoning            chatStreamText
+	content              strings.Builder
+	reasoning            strings.Builder
 	nativeReasoning      strings.Builder
 	think                chatThinkState
 	thinkBuffer          strings.Builder
@@ -114,12 +73,12 @@ func newChatCompletionsStreamBuilder(client *chatCompletionsClient, maxTokens *i
 	}
 }
 
-func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) (*schema.AgenticMessage, bool, error) {
+func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) error {
 	if chunk.decodeErr != nil {
-		return nil, false, &ParseError{Message: "解析 OpenAI 兼容流式响应失败", Err: chunk.decodeErr}
+		return &ParseError{Message: "解析 OpenAI 兼容流式响应失败", Err: chunk.decodeErr}
 	}
 	if chunk.Error != nil {
-		return nil, false, chatCompletionInBandError(*chunk.Error, b.requestID)
+		return chatCompletionInBandError(*chunk.Error, b.requestID)
 	}
 	if b.model == "" && chunk.Model != "" {
 		b.model = chunk.Model
@@ -138,7 +97,7 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) (*sche
 				b.usingNativeReasoning = true
 				b.nativeReasoning.WriteString(native)
 				if b.mode != chatReasoningModeNone {
-					b.reasoning.push(native, false)
+					b.reasoning.WriteString(native)
 				}
 			} else if text, ok := chatRawString(choice.Delta.Content); ok && text != "" {
 				b.rawContent.WriteString(text)
@@ -149,52 +108,51 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) (*sche
 			}
 		}
 	}
-	return nil, false, nil
+	return nil
 }
 
-func (b *chatCompletionsStreamBuilder) addContent(text string) []*schema.ContentBlock {
-	if text == "" {
-		return nil
-	}
+func (b *chatCompletionsStreamBuilder) addContent(text string) {
 	if b.mode == chatReasoningModeNone || b.mode == chatReasoningModeNative || b.usingNativeReasoning {
-		return chatTextBlocks(b.content.push(text, false))
+		b.content.WriteString(text)
+		return
 	}
 	switch b.think {
 	case chatThinkContent, chatThinkDone:
-		return chatTextBlocks(b.content.push(text, false))
+		b.content.WriteString(text)
 	case chatThinkReasoning:
 		b.thinkBuffer.WriteString(text)
-		return b.drainReasoning()
+		b.drainReasoning()
 	default:
 		b.thinkBuffer.WriteString(text)
-		return b.drainUnknown()
+		b.drainUnknown()
 	}
 }
 
-func (b *chatCompletionsStreamBuilder) drainUnknown() []*schema.ContentBlock {
+func (b *chatCompletionsStreamBuilder) drainUnknown() {
 	trimmed := strings.TrimLeftFunc(b.thinkBuffer.String(), unicode.IsSpace)
 	if trimmed == "" {
 		b.thinkBuffer.Reset()
-		return nil
+		return
 	}
 	const openTag = "<think>"
 	if strings.HasPrefix(trimmed, openTag) {
 		b.thinkBuffer.Reset()
 		b.think = chatThinkReasoning
 		b.thinkBuffer.WriteString(trimmed[len(openTag):])
-		return b.drainReasoning()
+		b.drainReasoning()
+		return
 	}
 	if strings.HasPrefix(openTag, trimmed) {
 		b.thinkBuffer.Reset()
 		b.thinkBuffer.WriteString(trimmed)
-		return nil
+		return
 	}
 	b.thinkBuffer.Reset()
 	b.think = chatThinkContent
-	return chatTextBlocks(b.content.push(trimmed, false))
+	b.content.WriteString(trimmed)
 }
 
-func (b *chatCompletionsStreamBuilder) drainReasoning() []*schema.ContentBlock {
+func (b *chatCompletionsStreamBuilder) drainReasoning() {
 	buffer := b.thinkBuffer.String()
 	const closeTag = "</think>"
 	if index := strings.Index(buffer, closeTag); index >= 0 {
@@ -202,13 +160,14 @@ func (b *chatCompletionsStreamBuilder) drainReasoning() []*schema.ContentBlock {
 		rest := buffer[index+len(closeTag):]
 		b.thinkBuffer.Reset()
 		b.think = chatThinkDone
-		blocks := chatReasoningBlocks(b.reasoning.push(reasoningPart, false))
-		return append(blocks, chatTextBlocks(b.content.push(rest, false))...)
+		b.reasoning.WriteString(reasoningPart)
+		b.content.WriteString(rest)
+		return
 	}
 	hold := chatPartialSuffixLength(buffer, closeTag)
 	b.thinkBuffer.Reset()
 	b.thinkBuffer.WriteString(buffer[len(buffer)-hold:])
-	return chatReasoningBlocks(b.reasoning.push(buffer[:len(buffer)-hold], false))
+	b.reasoning.WriteString(buffer[:len(buffer)-hold])
 }
 
 func chatPartialSuffixLength(text, marker string) int {
@@ -263,7 +222,7 @@ func (b *chatCompletionsStreamBuilder) snapshotInterruptedOutput() StreamPartial
 	}
 	reasoning := ""
 	if b.mode != chatReasoningModeNone && (b.mode == chatReasoningModeNative || b.usingNativeReasoning) {
-		reasoning = b.reasoning.builder.String()
+		reasoning = b.reasoning.String()
 	}
 	return StreamPartialOutput{
 		Reasoning: reasoning,
@@ -280,19 +239,16 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 		b.thinkBuffer.Reset()
 		const openTag = "<think>"
 		if strings.HasPrefix(trimmed, openTag) {
-			b.reasoning.push(trimmed[len(openTag):], true)
+			b.reasoning.WriteString(trimmed[len(openTag):])
 		} else {
-			b.content.push(trimmed, false)
+			b.content.WriteString(trimmed)
 		}
 	case chatThinkReasoning:
-		b.reasoning.push(b.thinkBuffer.String(), true)
+		b.reasoning.WriteString(b.thinkBuffer.String())
 		b.thinkBuffer.Reset()
 	}
-	b.reasoning.push("", true)
-	b.content.push("", true)
-
-	content := b.content.value()
-	reasoning := b.reasoning.value()
+	content := strings.TrimSpace(b.content.String())
+	reasoning := strings.TrimSpace(b.reasoning.String())
 	calls, err := b.buildToolCalls()
 	if err != nil {
 		return nil, false, err
