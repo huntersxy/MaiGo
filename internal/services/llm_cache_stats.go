@@ -792,8 +792,8 @@ func (s *llmCacheStore) appendPromptLocked(key llmCacheKey, entry *cachedPromptE
 	}
 }
 
-// RecordLLMCacheUsage 记录一次 replyer/planner prompt cache 使用事件
-func RecordLLMCacheUsage(taskName, requestType, modelName, sessionID string, promptTokens, hitTokens, missTokens int64, promptText string) {
+// recordLLMCacheUsage 记录一次 replyer/planner prompt cache 使用事件
+func recordLLMCacheUsage(taskName, requestType, modelName, sessionID string, promptTokens, hitTokens, missTokens int64, buildPromptText func() string) {
 	store := globalLLMCacheStore
 	store.mu.Lock()
 	enabled := store.enabled
@@ -815,6 +815,7 @@ func RecordLLMCacheUsage(taskName, requestType, modelName, sessionID string, pro
 	}
 	hitTokens, missTokens, reported := normalizeLLMCacheTokens(promptTokens, hitTokens, missTokens)
 
+	promptText := buildPromptText()
 	currentEntry, currentPayload, currentMessages := buildCachedPromptEntry(promptText)
 
 	store.mu.Lock()
