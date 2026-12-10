@@ -139,6 +139,7 @@ func (w *WebUI) Handler() http.Handler {
 	router.Get("/health", func(rw http.ResponseWriter, r *http.Request) {
 		httputil2.WriteJSON(rw, http.StatusOK, map[string]any{"status": "ok"})
 	})
+	w.mountOps(router)
 	router.Get("/robots.txt", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		rw.Header().Set("Cache-Control", "public, max-age=86400")

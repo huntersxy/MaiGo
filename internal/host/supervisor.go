@@ -16,6 +16,7 @@ import (
 	"time"
 
 	maibotcfg "MaiGo/internal/config/maibot"
+	"MaiGo/internal/services/ops_snapshot"
 )
 
 const (
@@ -524,6 +525,9 @@ func (s *Supervisor) environment(instance *SupervisedBot, endpoint string) []str
 		StatusPath:    instance.StatusPath(),
 	}
 	env = append(env, RuntimeContextEnv+"="+context.ToEnv())
+	if key := opssnapshot.WorkerToken(os.Getenv(opssnapshot.TokenEnv)); key != "" {
+		env = append(env, opssnapshot.WorkerTokenEnv+"="+key)
+	}
 	if _, confirmed := s.upgradeConfirmed[bot.BotID]; confirmed {
 		env = append(env, "MAIBOT_LEGACY_0X_UPGRADE_CONFIRMED=1")
 	}
