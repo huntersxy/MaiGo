@@ -35,38 +35,46 @@ const (
 var dataURILimitPattern = regexp.MustCompile("(?i)Exceeded limit on max bytes per data-uri item\\s*:\\s*(\\d+)")
 
 // compressContextImages 压缩消息 Item 中的全部图片；Assistant 图片被修改后清除 replay。
-func compressContextImages(items []ContextItem, targetSize int) []ContextItem {
+func compressContextImages(items []ContextItem, targetSize int) ([]ContextItem, bool) {
 	if targetSize <= 0 {
 		targetSize = defaultCompressedImageTargetSize
 	}
-	compressed := make([]ContextItem, 0, len(items))
-	for _, item := range items {
+	var output []ContextItem
+	for itemIndex, item := range items {
 		if item.Type != ContextItemSystemMessage && item.Type != ContextItemUserMessage && item.Type != ContextItemAssistantMessage {
-			compressed = append(compressed, item)
 			continue
 		}
-		hasImage := false
-		parts := make([]ContextContentPart, len(item.Parts))
-		copy(parts, item.Parts)
-		for index, part := range item.Parts {
-			if part.Type != ContextPartImage {
+		var parts []ContextContentPart
+		for partIndex, part := range item.Parts {
+			if part.Type != ContextPartImage || part.ImageBase64 == "" {
 				continue
 			}
-			hasImage = true
-			parts[index].ImageBase64 = compressBase64Image(part.ImageBase64, targetSize)
+			data := compressBase64Image(part.ImageBase64, targetSize)
+			if data == part.ImageBase64 {
+				continue
+			}
+			if parts == nil {
+				parts = append([]ContextContentPart(nil), item.Parts...)
+			}
+			parts[partIndex].ImageBase64 = data
 		}
-		if !hasImage {
-			compressed = append(compressed, item)
+		if parts == nil {
 			continue
 		}
-		copied := item
-		copied.Parts = parts
-		if item.Type == ContextItemAssistantMessage {
-			copied.Replay = nil
+		if output == nil {
+			output = append([]ContextItem(nil), items...)
 		}
-		compressed = append(compressed, copied)
+		copyItem := item
+		copyItem.Parts = parts
+		if item.Type == ContextItemAssistantMessage {
+			copyItem.Replay = nil
+		}
+		output[itemIndex] = copyItem
 	}
-	return compressed
+	if output == nil {
+		return items, false
+	}
+	return output, true
 }
 
 // compressBase64Image 对单张 base64 图片执行格式转换与缩放；失败时保留原值。
