@@ -11,8 +11,8 @@ package model_client
 // 多媒体块折叠为文本）以 MaiBot 原版实现为准。
 
 import (
-	"bytes"
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -58,8 +58,8 @@ type chatCompletionsClient struct {
 	cfg ModelConfig
 }
 
-// usesBuiltinImageCompression 标记 Chat Completions 已在客户端内处理 413/data URI 图片压缩重试
-func (*chatCompletionsClient) usesBuiltinImageCompression() {}
+// UsesBuiltinImageCompression 标记 Chat Completions 已在客户端内处理 413/data URI 图片压缩重试
+func (*chatCompletionsClient) UsesBuiltinImageCompression() {}
 
 // NewChatCompletionsClient 创建 Chat Completions AgenticModel
 func NewChatCompletionsClient(cfg ModelConfig) (model.AgenticModel, error) {

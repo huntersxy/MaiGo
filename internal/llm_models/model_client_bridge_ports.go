@@ -42,7 +42,7 @@ var (
 	_ func([]ContextItem) []ContextItem                                      = normalizeContextImages
 	_ func([]ContextItem, int, int, int) []ContextItem                       = normalizeContextImagesForModel
 	_ func([]*schema.AgenticMessage, int, int, int) []*schema.AgenticMessage = normalizeAgenticMessageImages
-	_ func([]ContextItem, int) []ContextItem                                 = compressContextImages
+	_ func([]ContextItem, int) ([]ContextItem, bool)                         = compressContextImages
 	_ func(error) (int, bool)                                                = imageCompressionTargetForError
 	_ func(requestSnapshotSpec) error                                        = captureRequestSnapshot
 	_ func(*snapshotAttemptRecorder, *requestSnapshotSpec, time.Time)        = recordSnapshotAttempt
