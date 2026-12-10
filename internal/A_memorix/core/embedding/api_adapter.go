@@ -164,6 +164,8 @@ type EmbeddingAPIAdapter struct {
 	transport    EmbeddingTransport
 	sleepFunc    func(ctx context.Context, duration time.Duration) error
 
+	dimensionProbe chan struct{}
+
 	workersMu     sync.Mutex
 	stateMu       sync.Mutex
 	dimension     int
@@ -218,6 +220,7 @@ func NewEmbeddingAPIAdapter(opt *EmbeddingAPIAdapterOptions) *EmbeddingAPIAdapte
 		modelName:            modelName,
 		dimensionRequestMode: normalizeDimensionRequestMode(opt.DimensionRequestMode),
 		retryConfig:          retryConfig,
+		dimensionProbe:       make(chan struct{}, 1),
 		configSource:         opt.ConfigSource,
 		sleepFunc:            opt.Sleep,
 	}

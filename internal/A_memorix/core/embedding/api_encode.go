@@ -409,6 +409,10 @@ func (a *EmbeddingAPIAdapter) sleep(ctx context.Context, duration time.Duration)
 
 // DetectDimension 探测嵌入维度，对齐 _detect_dimension
 func (a *EmbeddingAPIAdapter) DetectDimension(ctx context.Context) (int, error) {
+	return a.detectDimension(ctx, false)
+}
+
+func (a *EmbeddingAPIAdapter) detectDimension(ctx context.Context, probeHeld bool) (int, error) {
 	file, err := a.modelConfigFile()
 	if err != nil {
 		return 0, err
@@ -454,11 +458,28 @@ func (a *EmbeddingAPIAdapter) DetectDimension(ctx context.Context) (int, error) 
 		return entry.dimension, nil
 	}
 
+	if !probeHeld {
+		select {
+		case a.dimensionProbe <- struct{}{}:
+			defer func() { <-a.dimensionProbe }()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+		// 配置或缓存可能在等待期间变化，重新检查后再探测。
+		return a.detectDimension(ctx, true)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
 	adapterLogger.Info("检测嵌入维度...")
 	if a.dimensionRequestMode == "always" {
 		target := a.defaultDimension
 		adapterLogger.Debug(fmt.Sprintf("尝试请求指定维度: %d", target))
 		vector, ok, err := a.getEmbeddingDirect(ctx, "test", &target, true, false)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
 		if err == nil && ok && len(vector) > 0 {
 			detected := len(vector)
 			if detected == target {
@@ -479,6 +500,9 @@ func (a *EmbeddingAPIAdapter) DetectDimension(ctx context.Context) (int, error) 
 	}
 
 	vector, ok, err := a.getEmbeddingDirect(ctx, "test", nil, false, false)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
 	if err != nil {
 		adapterLogger.Error(fmt.Sprintf(
 			"嵌入维度检测异常: %v，使用 configured_dimension: %d",
