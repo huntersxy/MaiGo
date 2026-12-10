@@ -11,7 +11,7 @@ import (
 
 func init() {
 	llm.ConfigureCacheUsageRecorder(func(event llm.CacheUsageEvent) {
-		RecordLLMCacheUsage(event.TaskName, event.RequestType, event.ModelName, event.SessionID, event.PromptTokens, event.HitTokens, event.MissTokens, event.PromptText)
+		recordLLMCacheUsage(event.TaskName, event.RequestType, event.ModelName, event.SessionID, event.PromptTokens, event.HitTokens, event.MissTokens, event.BuildPromptText)
 	})
 }
 
