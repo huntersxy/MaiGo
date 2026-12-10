@@ -13,6 +13,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	maibotcfg "MaiGo/internal/config/maibot"
+	"MaiGo/internal/services/ops_snapshot"
 )
 
 // MovedMarker adopt --mode move 留下的旧目录标记
@@ -244,7 +245,7 @@ func BotEnvironment(directory string) []string {
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case RuntimeContextEnv, HostControlEndpointEnv, maibotcfg.SharedModelsEnv, maibotcfg.LegacyUpgradeConfirmEnv,
+		case RuntimeContextEnv, HostControlEndpointEnv, opssnapshot.TokenEnv, opssnapshot.WorkerTokenEnv, maibotcfg.SharedModelsEnv, maibotcfg.LegacyUpgradeConfirmEnv,
 			"MAIBOT_RUNTIME_MODE", "MAIBOT_WORKER_PROCESS", "MAIBOT_PACKAGE_RUNNER", "MAIBOT_LEGACY_PACKAGE_INSTANCE":
 			continue
 		}
