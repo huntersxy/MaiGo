@@ -28,11 +28,11 @@ func mountWorkerOps(router chi.Router) {
 		}
 		counters := stats.DefaultMessageCounters()
 		inbound, outbound := counters.Totals()
-		all, replyer := modelstats.Default().OpsSnapshot()
+		all, replyer, recent := modelstats.Default().OpsSnapshot()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(opssnapshot.Worker{
 			Revision: version.Revision(), MessageCountersReady: counters != nil,
-			Inbound: inbound, Outbound: outbound, All: all, Replyer: replyer,
+			Inbound: inbound, Outbound: outbound, All: all, Replyer: replyer, RecentFailures: recent,
 		})
 	})
 }

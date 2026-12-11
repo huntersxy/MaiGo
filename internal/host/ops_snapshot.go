@@ -133,7 +133,7 @@ func readWorkerOps(ctx context.Context, target opsWorkerTarget, token string) (o
 	if resp.StatusCode != http.StatusOK {
 		return sample, errors.New("worker snapshot unavailable")
 	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 16<<10))
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, opssnapshot.MaxWorkerSnapshotBytes))
 	if err := decoder.Decode(&sample); err != nil {
 		return sample, err
 	}
