@@ -622,6 +622,11 @@ func platformIOSendError(batch platformio.DeliveryBatch) error {
 	if len(batch.Receipts) == 0 {
 		return fmt.Errorf("Platform IO 出站无适配器回执")
 	}
+	for _, receipt := range batch.Receipts {
+		if unconfirmed, _ := receipt.Metadata[platformio.DeliveryUnconfirmedKey].(bool); unconfirmed {
+			return fmt.Errorf("Platform IO 出站失败: %w (message_id=%s): %s", platformio.ErrDeliveryUnconfirmed, receipt.ExternalMessageID, receipt.Error)
+		}
+	}
 	last := batch.Receipts[len(batch.Receipts)-1]
 	if last.Error != "" {
 		return fmt.Errorf("Platform IO 出站失败: %s", last.Error)

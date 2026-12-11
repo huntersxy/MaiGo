@@ -20,6 +20,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var errActionTimeout = errors.New("动作超时")
+
 // Transport 正向 WebSocket 客户端（coder/websocket）
 type Transport struct {
 	mu         sync.Mutex
@@ -138,7 +140,7 @@ func (t *Transport) CallAction(ctx context.Context, action string, params map[st
 	case resp := <-respCh:
 		return resp, nil
 	case <-writeCtx.Done():
-		return nil, fmt.Errorf("动作超时: %s", action)
+		return nil, fmt.Errorf("%w: %s", errActionTimeout, action)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

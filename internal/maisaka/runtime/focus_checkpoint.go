@@ -54,6 +54,9 @@ func focusCheckpointMessages(session *Session) ([]maisaka.ContextMessage, int) {
 			MessageID:      messageID,
 		}
 		if entry.user != nil {
+			if entry.user.IsInternalTask {
+				message.MetadataBoolSet("internal_task", true)
+			}
 			message.UserID = strconv.FormatInt(entry.user.SenderID, 10)
 			message.Timestamp = entry.user.At
 			receivedAt := entry.user.ReceivedAt

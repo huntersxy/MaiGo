@@ -3,9 +3,12 @@ package snowluma
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"MaiGo/internal/platform_io"
 )
 
 // ActionService OneBot 动作封装，对齐 Python QQActionService
@@ -47,14 +50,25 @@ func (s *ActionService) Call(ctx context.Context, action string, params map[stri
 	}
 	response, err := s.transport.CallAction(ctx, action, normalized)
 	if err != nil {
+		if isGroupSendAction(action, normalized) && (errors.Is(err, errActionTimeout) || errors.Is(err, context.DeadlineExceeded)) {
+			return nil, fmt.Errorf("%w: action=%s: %v", platformio.ErrDeliveryUnconfirmed, action, err)
+		}
 		return nil, fmt.Errorf("对端动作执行失败: action=%s error=%w", action, err)
 	}
 	if strings.ToLower(asString(response["status"])) != "ok" || asInt(response["retcode"], 0) != 0 {
 		message := firstNonEmpty(asString(response["wording"]), asString(response["message"]), "unknown")
+		if isGroupSendAction(action, normalized) && strings.HasPrefix(strings.ToLower(message), "timeout: ntevent") {
+			if s.verifyGroupDelivery(ctx, action, normalized, response) == nil {
+				return response, nil
+			}
+			return response, fmt.Errorf("%w: action=%s message=%s", platformio.ErrDeliveryUnconfirmed, action, message)
+		}
 		return nil, fmt.Errorf("对端动作返回失败: action=%s message=%s", action, message)
 	}
-	if err := s.confirmGroupDelivery(ctx, action, normalized, response); err != nil {
-		return nil, err
+	if s.profile != nil && s.profile.Profile().ClientType == SnowLumaProfile.ClientType && isGroupSendAction(action, normalized) {
+		if err := s.verifyGroupDelivery(ctx, action, normalized, response); err != nil {
+			return response, fmt.Errorf("%w: %v", platformio.ErrDeliveryUnconfirmed, err)
+		}
 	}
 	return response, nil
 }
@@ -124,15 +138,12 @@ func (s *ActionService) SafeCallData(ctx context.Context, action string, params 
 	return data
 }
 
-func (s *ActionService) confirmGroupDelivery(ctx context.Context, action string, params map[string]any, response map[string]any) error {
-	if s == nil || s.profile == nil || s.profile.Profile().ClientType != SnowLumaProfile.ClientType {
-		return nil
-	}
-	isGroupSend := action == "send_group_msg" || action == "send_group_forward_msg" ||
+func isGroupSendAction(action string, params map[string]any) bool {
+	return action == "send_group_msg" || action == "send_group_forward_msg" ||
 		((action == "send_msg" || action == "send_forward_msg") && params["group_id"] != nil && asString(params["group_id"]) != "")
-	if !isGroupSend {
-		return nil
-	}
+}
+
+func (s *ActionService) verifyGroupDelivery(ctx context.Context, action string, params map[string]any, response map[string]any) error {
 	data := asMap(response["data"])
 	if data == nil {
 		return fmt.Errorf("群消息投递未确认: action=%s 对端未返回有效消息 ID", action)

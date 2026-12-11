@@ -103,6 +103,7 @@ type ToolContext struct {
 	ModelConfigSnapshot     ModelConfigSnapshotCallback
 	GetNewMessagesCallback  GetNewMessagesCallback
 	ReplyerCallback         ReplyerCallback
+	ResolveReplyMessageID   func(string) (string, error)
 	ResolveMessageSender    ResolveMessageSenderCallback
 	// ResolveMessageAuthor 解析目标消息作者，供 reply 回执使用
 	ResolveMessageAuthor ResolveMessageAuthorCallback

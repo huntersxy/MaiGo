@@ -55,7 +55,7 @@ func (r *adapterRuntime) send(ctx *sdk.Context, args map[string]any) (any, error
 		out.Segments = append(out.Segments, segment)
 	}
 	receipt, err := adapter.Send(ctx, out, key)
-	if err != nil {
+	if unconfirmed, _ := receipt.Metadata[platformio.DeliveryUnconfirmedKey].(bool); err != nil && !unconfirmed {
 		return nil, err
 	}
 	return map[string]any{"success": receipt.Status == platformio.DeliveryStatusSent, "error": receipt.Error,

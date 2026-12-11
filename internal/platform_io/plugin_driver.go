@@ -333,15 +333,13 @@ func (d *PluginPlatformDriver) Send(ctx context.Context, outbound OutboundMessag
 		return receipt, err
 	}
 	status, externalID, resultMetadata, errMessage := ParsePluginGatewayReceipt(response)
+	receipt.Status = status
+	receipt.ExternalMessageID = externalID
+	receipt.Metadata = resultMetadata
 	if errMessage != "" {
 		receipt.Status = DeliveryStatusFailed
 		receipt.Error = errMessage
 		return receipt, fmt.Errorf("plugin: %s", errMessage)
-	}
-	receipt.Status = status
-	receipt.ExternalMessageID = externalID
-	if len(resultMetadata) > 0 {
-		receipt.Metadata = resultMetadata
 	}
 	if status == DeliveryStatusPending {
 		receipt.Status = DeliveryStatusSent
@@ -452,11 +450,11 @@ func ParsePluginGatewayReceipt(response map[string]any) (DeliveryStatus, string,
 	}
 	switch result := response["result"].(type) {
 	case map[string]any:
-		if value, ok := result["success"].(bool); ok && !value {
-			return DeliveryStatusFailed, "", nil, firstNonEmptyString(stringValue(result["error"]), stringValue(result["message"]), "消息网关发送失败")
-		}
 		metadata, _ := result["metadata"].(map[string]any)
 		externalID := firstNonEmptyString(stringValue(result["external_message_id"]), stringValue(result["message_id"]))
+		if value, ok := result["success"].(bool); ok && !value {
+			return DeliveryStatusFailed, externalID, metadata, firstNonEmptyString(stringValue(result["error"]), stringValue(result["message"]), "消息网关发送失败")
+		}
 		return DeliveryStatusSent, externalID, metadata, ""
 	case string:
 		return DeliveryStatusSent, strings.TrimSpace(result), nil, ""

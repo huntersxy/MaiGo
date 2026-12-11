@@ -157,6 +157,11 @@ func (i ToolResultItem) BuildHistoryText() string {
 	}
 }
 
+func (r ToolExecutionResult) ReplyDeliveryUnconfirmed() bool {
+	unconfirmed, _ := r.Metadata["delivery_unconfirmed"].(bool)
+	return r.ToolName == "reply" && unconfirmed
+}
+
 // GetHistoryContent 对齐 Python ToolExecutionResult.get_history_content
 func (r ToolExecutionResult) GetHistoryContent() string {
 	if content := strings.TrimSpace(r.Content); content != "" {
@@ -334,6 +339,7 @@ const (
 	CycleEndToolPause         = "tool_pause"
 	CycleEndToolPauseWait     = "tool_pause:wait"
 	CycleEndToolStopAfterExec = "tool_stop_after_execution"
+	CycleEndReplyUnconfirmed  = "reply_delivery_unconfirmed"
 	CycleEndMaxRounds         = "max_internal_rounds"
 	CycleEndError             = "engine_error"
 )

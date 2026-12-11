@@ -18,6 +18,7 @@ import (
 	"MaiGo/internal/chat/debounce"
 	heartflow "MaiGo/internal/chat/heart_flow"
 	messagereceive "MaiGo/internal/chat/message_receive"
+	"MaiGo/internal/chat/replyer"
 	chatutils "MaiGo/internal/chat/utils"
 	"MaiGo/internal/common/database"
 	"MaiGo/internal/config"
@@ -30,6 +31,7 @@ import (
 	"MaiGo/internal/maisaka/focus"
 	"MaiGo/internal/maisaka/monitor"
 	"MaiGo/internal/mcp_module"
+	"MaiGo/internal/platform_io"
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/components/tool"
@@ -389,6 +391,13 @@ func (e *AgentReplyExecutor) ReplyFromContent(ctx context.Context, content strin
 		for _, attachment := range emojis {
 			if err := e.SendEmojiAttachment(ctx, attachment); err != nil {
 				result.Message = fmt.Sprintf("正文已发送，补充表情发送失败：%v", err)
+				if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+					result.Success = false
+					if result.Metadata == nil {
+						result.Metadata = map[string]any{}
+					}
+					result.Metadata[platformio.DeliveryUnconfirmedKey] = true
+				}
 				return result
 			}
 		}
@@ -398,7 +407,11 @@ func (e *AgentReplyExecutor) ReplyFromContent(ctx context.Context, content strin
 		return maisaka.ToolExecutionResult{Success: false, Message: "回复执行端口未注入"}
 	}
 	if err := e.Speak(ctx, replyText, target); err != nil {
-		return maisaka.ToolExecutionResult{Success: false, Message: err.Error()}
+		result := maisaka.ToolExecutionResult{Success: false, ToolName: "reply", Message: err.Error()}
+		if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+			result.Metadata = map[string]any{platformio.DeliveryUnconfirmedKey: true}
+		}
+		return result
 	}
 	if target != nil && e.RecordReply != nil && strings.TrimSpace(target.MessageID) != "" {
 		e.RecordReply(strings.TrimSpace(target.MessageID), replyText)
@@ -632,7 +645,7 @@ func replyToolFailureResult(invocation maisaka.ToolInvocation, err error) (maisa
 	if !errors.As(err, &failure) {
 		return maisaka.ToolExecutionResult{}, false
 	}
-	msgID := strings.TrimSpace(fmt.Sprint(invocation.Arguments["msg_id"]))
+	msgID := replyer.ToolArgString(invocation.Arguments, "msg_id")
 	payload := map[string]any{"msg_id": msgID, "error_code": failure.Code, "reason": failure.Reason}
 	message := failure.Reason
 	if abort, ok := failure.Details["hook_abort"].(map[string]any); ok {
@@ -660,10 +673,6 @@ func (t *AgentToolRuntime) injectReplyerContent(ctx context.Context, kind string
 	if arguments == nil {
 		return fmt.Errorf("reply 工具参数为空")
 	}
-	rawMessageID := strings.TrimSpace(fmt.Sprint(arguments["msg_id"]))
-	if rawMessageID == "" || rawMessageID == "<nil>" {
-		return fmt.Errorf("reply 工具需要提供有效的 msg_id 参数")
-	}
 	var runtime *maisaka.Runtime
 	if session != nil {
 		runtime = session.MaisakaRuntime()
@@ -672,27 +681,16 @@ func (t *AgentToolRuntime) injectReplyerContent(ctx context.Context, kind string
 	if runtime != nil {
 		history = runtime.History()
 	}
-	messageIDs := make([]string, 0, len(history))
-	for _, message := range history {
-		if message.MessageID != "" {
-			messageIDs = append(messageIDs, message.MessageID)
+	target, err := resolveReplyMessage(history, replyer.ToolArgString(arguments, "msg_id"))
+	if err != nil {
+		return err
+	}
+	arguments["msg_id"] = ""
+	if target != nil {
+		arguments["msg_id"] = target.MessageID
+		if parsed, err := strconv.ParseInt(target.MessageID, 10, 64); err == nil && parsed != 0 {
+			arguments["reply_to"] = parsed
 		}
-	}
-	if expanded, ok := maisaka.ExpandMessageIDAliases(rawMessageID, maisaka.BuildAliasMap(messageIDs)).(string); ok && expanded != "" {
-		rawMessageID = expanded
-	}
-	arguments["msg_id"] = rawMessageID
-	target := (*maisaka.ContextMessage)(nil)
-	if runtime != nil {
-		if message, ok := runtime.FindSourceMessageByID(rawMessageID); ok {
-			target = &message
-		}
-	}
-	if target == nil {
-		return fmt.Errorf("未找到要回复的目标消息，msg_id=%s", maisaka.ToDisplayMessageID(rawMessageID))
-	}
-	if parsed, err := strconv.ParseInt(target.MessageID, 10, 64); err == nil && parsed != 0 {
-		arguments["reply_to"] = parsed
 	}
 	reference, _ := arguments["chat_anlyze"].(string)
 	if strings.TrimSpace(reference) == "" {

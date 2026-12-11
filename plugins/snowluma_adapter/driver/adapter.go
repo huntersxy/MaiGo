@@ -2,6 +2,7 @@ package snowluma
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -215,6 +216,12 @@ func (a *Adapter) Send(ctx context.Context, outbound platformio.OutboundMessageE
 	for index, action := range actions {
 		resp, err := a.actions.Call(ctx, action.name, action.params)
 		if err != nil {
+			if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+				receipt.Metadata = map[string]any{platformio.DeliveryUnconfirmedKey: true}
+				if data := asMap(resp["data"]); data != nil {
+					receipt.ExternalMessageID = asString(data["message_id"])
+				}
+			}
 			if index > 0 {
 				err = fmt.Errorf("已发送 %d 段后失败: %w", index, err)
 			}
