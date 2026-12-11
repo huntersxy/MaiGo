@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"MaiGo/internal/llm_models/contract"
 	"MaiGo/internal/services/ops_snapshot"
 	statschema "MaiGo/internal/services/statistics/schema"
 
@@ -78,6 +79,7 @@ type ModelUsageRecord struct {
 	FailureCause     error  `json:"-"` // 仅用于本次采集，不持久化
 	FailureRequestID string `json:"-"`
 	FailureSecret    string `json:"-"`
+	SuppressDetail   bool   `json:"-"`
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
@@ -220,13 +222,14 @@ func (r *Recorder) RecordModelUsage(record ModelUsageRecord) {
 	seconds := math.RoundToEven(duration.Seconds()*1000) / 1000
 	k := key{Bucket: now.UTC().Truncate(time.Hour), Task: task, Model: model}
 	var failure opssnapshot.RecentFailure
-	if r.opsEnabled && record.Failed {
+	includeFailureDetail := r.opsEnabled && record.Failed && !record.SuppressDetail
+	if includeFailureDetail {
 		failure = recentOpsFailure(record, now, duration.Milliseconds())
 	}
 	r.mu.Lock()
 	if r.opsEnabled {
 		recordOpsModel(&r.opsAll, record, duration.Milliseconds())
-		if record.Failed {
+		if includeFailureDetail {
 			r.appendOpsFailure(failure)
 		}
 		if task == "replyer" {
@@ -449,6 +452,7 @@ func Handler(task, modelName string) callbacks.Handler {
 				if !ClientUsageRecording(ctx) {
 					recorder.RecordModelUsage(ModelUsageRecord{
 						Task: task, Model: modelName, Duration: elapsed(ctx), Failed: true, FailureCause: err,
+						SuppressDetail: contract.RequestSnapshotsSuppressed(ctx),
 					})
 				}
 				return ctx

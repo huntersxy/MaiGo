@@ -212,9 +212,12 @@ func recordModelCallUsage(
 		UsageReported:   usage != nil,
 	}
 	if cause != nil {
-		record.FailureSecret = cfg.APIKey
-		if recorder := contract.AttemptRecorderFromContext(ctx); recorder != nil {
-			record.FailureRequestID = recorder.RequestID
+		record.SuppressDetail = contract.RequestSnapshotsSuppressed(ctx)
+		if !record.SuppressDetail {
+			record.FailureSecret = cfg.APIKey
+			if recorder := contract.AttemptRecorderFromContext(ctx); recorder != nil {
+				record.FailureRequestID = recorder.RequestID
+			}
 		}
 	}
 	if usage != nil {
