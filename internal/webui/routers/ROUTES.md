@@ -407,7 +407,7 @@ WebSocket（挂在 `/api/webui` 下无额外 prefix 或 plugin 子路径）：
 
 | 方法 | 路径 | 鉴权 |
 | --- | --- | --- |
-| GET | `/api/host/ops/v1/snapshot` | 宿主独立只读 Bearer，默认关闭 |
+| GET | `/api/host/ops/v1/snapshot` | 宿主独立管理员 Bearer（只读，含近期报错），默认关闭 |
 | GET | `/_host/ops/v1/snapshot` | Worker 内部 IPC 专用凭证，不通过 Bot 通用代理 |
 
-部署与字段语义见 [只读运维快照](../../../docs/ops-snapshot.md)。
+部署与字段语义见 [管理员只读运维快照](../../../docs/ops-snapshot.md)。

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -66,6 +67,27 @@ func Authorize(w http.ResponseWriter, r *http.Request, token string) bool {
 
 const LatencyBucketCount = 12
 
+const (
+	MaxRecentFailures = 12
+	// JSON 转义会放大字符串，宿主的读取上限需覆盖最坏情况。
+	MaxWorkerSnapshotBytes = 256 << 10
+)
+
+type RecentFailure struct {
+	OccurredAt        time.Time `json:"occurred_at"`
+	Task              string    `json:"task"`
+	RequestType       string    `json:"request_type,omitempty"`
+	Provider          string    `json:"provider,omitempty"`
+	Model             string    `json:"model,omitempty"`
+	RequestID         string    `json:"request_id,omitempty"`
+	ProviderRequestID string    `json:"provider_request_id,omitempty"`
+	Operation         string    `json:"operation,omitempty"`
+	HTTPStatus        int       `json:"http_status,omitempty"`
+	DurationMS        int64     `json:"duration_ms"`
+	Error             string    `json:"error"`
+	ErrorTruncated    bool      `json:"error_truncated,omitempty"`
+}
+
 func LatencyBoundsMS() [LatencyBucketCount - 1]int64 {
 	return [...]int64{100, 250, 500, 1000, 2000, 3000, 5000, 10000, 20000, 60000, 120000}
 }
@@ -103,11 +125,12 @@ type Model struct {
 }
 
 type Worker struct {
-	Revision             string `json:"revision"`
-	StartedAt            string `json:"started_at"`
-	MessageCountersReady bool   `json:"message_counters_ready"`
-	Inbound              int64  `json:"inbound"`
-	Outbound             int64  `json:"outbound"`
-	All                  *Model `json:"model_calls,omitempty"`
-	Replyer              *Model `json:"replyer_calls,omitempty"`
+	Revision             string          `json:"revision"`
+	StartedAt            string          `json:"started_at"`
+	MessageCountersReady bool            `json:"message_counters_ready"`
+	Inbound              int64           `json:"inbound"`
+	Outbound             int64           `json:"outbound"`
+	All                  *Model          `json:"model_calls,omitempty"`
+	Replyer              *Model          `json:"replyer_calls,omitempty"`
+	RecentFailures       []RecentFailure `json:"recent_failures,omitempty"`
 }

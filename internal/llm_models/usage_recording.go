@@ -181,11 +181,12 @@ func (m *usageRecordingModel) recordModelCall(
 	cause error,
 ) {
 	task, requestType, sessionID := resolveUsageMetadata(ctx, m.cfg)
-	recordModelCallUsage(activeUsageSink(), m.cfg, task, requestType, sessionID, started, usage, details, cause)
+	recordModelCallUsage(ctx, activeUsageSink(), m.cfg, task, requestType, sessionID, started, usage, details, cause)
 }
 
 // recordModelCallUsage 写 model_call_hourly；失败与无 usage 的成功调用也计次
 func recordModelCallUsage(
+	ctx context.Context,
 	sink usageSink,
 	cfg ModelConfig,
 	task, requestType, sessionID string,
@@ -209,6 +210,12 @@ func recordModelCallUsage(
 		Failed:          cause != nil,
 		FailureCause:    cause,
 		UsageReported:   usage != nil,
+	}
+	if cause != nil {
+		record.FailureSecret = cfg.APIKey
+		if recorder := contract.AttemptRecorderFromContext(ctx); recorder != nil {
+			record.FailureRequestID = recorder.RequestID
+		}
 	}
 	if usage != nil {
 		hit, miss, reported := cachedTokenFields(usage, details)
@@ -311,7 +318,7 @@ func (c *usageRecordingEmbeddingClient) record(ctx context.Context, task, reques
 	if err == nil {
 		usage = result.Usage
 	}
-	recordModelCallUsage(sink, c.cfg, task, requestType, sessionID, started, usage, nil, err)
+	recordModelCallUsage(ctx, sink, c.cfg, task, requestType, sessionID, started, usage, nil, err)
 	sink.RecordModelTaskUsage(modelstats.ModelTaskUsageRecord{
 		Timestamp:       time.Now(),
 		Task:            task,
@@ -349,7 +356,7 @@ func (t *usageRecordingAudioTranscriber) Transcribe(ctx context.Context, req Aud
 	if err == nil {
 		usage = result.Usage
 	}
-	recordModelCallUsage(sink, t.cfg, task, requestType, sessionID, started, usage, nil, err)
+	recordModelCallUsage(ctx, sink, t.cfg, task, requestType, sessionID, started, usage, nil, err)
 	sink.RecordModelTaskUsage(modelstats.ModelTaskUsageRecord{
 		Timestamp:       time.Now(),
 		Task:            task,
