@@ -75,6 +75,7 @@ type ModelUsageRecord struct {
 	RequestType      string
 	Duration         time.Duration
 	Failed           bool
+	FailureCause     error `json:"-"` // 本次记录内使用，不持久化
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
@@ -433,9 +434,11 @@ func Handler(task, modelName string) callbacks.Handler {
 				recorder.RecordUsage(task, modelName, elapsed(ctx), false, prompt, completion, total, cacheHit, reported)
 				return ctx
 			},
-			OnError: func(ctx context.Context, _ *callbacks.RunInfo, _ error) context.Context {
+			OnError: func(ctx context.Context, _ *callbacks.RunInfo, err error) context.Context {
 				if !ClientUsageRecording(ctx) {
-					recorder.Record(task, modelName, elapsed(ctx), true, 0, false)
+					recorder.RecordModelUsage(ModelUsageRecord{
+						Task: task, Model: modelName, Duration: elapsed(ctx), Failed: true, FailureCause: err,
+					})
 				}
 				return ctx
 			},

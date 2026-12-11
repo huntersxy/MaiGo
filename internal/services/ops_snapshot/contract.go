@@ -70,7 +70,26 @@ func LatencyBoundsMS() [LatencyBucketCount - 1]int64 {
 	return [...]int64{100, 250, 500, 1000, 2000, 3000, 5000, 10000, 20000, 60000, 120000}
 }
 
+type ModelFailureReasons struct {
+	BadRequest      uint64 `json:"bad_request"`
+	AuthDenied      uint64 `json:"auth_denied"`
+	PaymentRequired uint64 `json:"payment_required"`
+	NotFound        uint64 `json:"not_found"`
+	PayloadTooLarge uint64 `json:"payload_too_large"`
+	RateLimited     uint64 `json:"rate_limited"`
+	UpstreamServer  uint64 `json:"upstream_5xx"`
+	OtherHTTP       uint64 `json:"other_http"`
+	Timeout         uint64 `json:"timeout"`
+	Aborted         uint64 `json:"aborted"`
+	ConsumerClosed  uint64 `json:"consumer_closed"`
+	Network         uint64 `json:"network"`
+	EmptyResponse   uint64 `json:"empty_response"`
+	Parse           uint64 `json:"parse"`
+	Other           uint64 `json:"other"`
+}
+
 type Model struct {
+	FailureReasons       ModelFailureReasons        `json:"failure_reasons"`
 	Attempts             uint64                     `json:"attempts"`
 	Failures             uint64                     `json:"failures"`
 	UsageSamples         uint64                     `json:"usage_samples"`

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -79,7 +80,7 @@ func (m *usageRecordingModel) Generate(ctx context.Context, input []*schema.Agen
 	started := time.Now()
 	message, err := m.inner.Generate(ctx, input, opts...)
 	if err != nil {
-		m.recordFailure(ctx, started)
+		m.recordFailure(ctx, started, err)
 		return nil, err
 	}
 	m.recordSuccess(ctx, started, message)
@@ -91,7 +92,7 @@ func (m *usageRecordingModel) Stream(ctx context.Context, input []*schema.Agenti
 	started := time.Now()
 	inner, err := m.inner.Stream(ctx, input, opts...)
 	if err != nil {
-		m.recordFailure(ctx, started)
+		m.recordFailure(ctx, started, err)
 		return nil, err
 	}
 	if inner == nil {
@@ -109,7 +110,7 @@ func (m *usageRecordingModel) Stream(ctx context.Context, input []*schema.Agenti
 				if recvErr == io.EOF {
 					m.recordSuccess(ctx, started, last)
 				} else {
-					m.recordFailure(ctx, started)
+					m.recordFailure(ctx, started, recvErr)
 				}
 				writer.Send(nil, recvErr)
 				return
@@ -119,7 +120,11 @@ func (m *usageRecordingModel) Stream(ctx context.Context, input []*schema.Agenti
 			}
 			if writer.Send(message, nil) {
 				// 消费方提前关闭：视为未完成调用，与失败重试统计一致
-				m.recordFailure(ctx, started)
+				cause := ctx.Err()
+				if cause == nil {
+					cause = modelstats.ErrStreamConsumerClosed
+				}
+				m.recordFailure(ctx, started, cause)
 				return
 			}
 		}
@@ -153,13 +158,17 @@ func (m *usageRecordingModel) recordSuccess(ctx context.Context, started time.Ti
 	}
 	// 对齐 Python record_usage_to_database：仅在响应带 usage 时写 llm_usage；
 	// 调用次数与失败次数独立于 usage 上报，均写 model_call_hourly
-	m.recordModelCall(ctx, started, usage, details, false)
+	m.recordModelCall(ctx, started, usage, details, nil)
 	m.recordTaskUsage(ctx, started, true)
 }
 
-func (m *usageRecordingModel) recordFailure(ctx context.Context, started time.Time) {
+func (m *usageRecordingModel) recordFailure(ctx context.Context, started time.Time, cause error) {
 	// llm_usage 不写失败；model_call_hourly 与 model_task_usage 记录失败尝试
-	m.recordModelCall(ctx, started, nil, nil, true)
+	var abort *contract.AbortError
+	if ctx.Err() != nil && errors.As(cause, &abort) {
+		cause = ctx.Err()
+	}
+	m.recordModelCall(ctx, started, nil, nil, cause)
 	m.recordTaskUsage(ctx, started, false)
 }
 
@@ -169,10 +178,10 @@ func (m *usageRecordingModel) recordModelCall(
 	started time.Time,
 	usage *schema.TokenUsage,
 	details *contract.TokenUsageDetails,
-	failed bool,
+	cause error,
 ) {
 	task, requestType, sessionID := resolveUsageMetadata(ctx, m.cfg)
-	recordModelCallUsage(activeUsageSink(), m.cfg, task, requestType, sessionID, started, usage, details, failed)
+	recordModelCallUsage(activeUsageSink(), m.cfg, task, requestType, sessionID, started, usage, details, cause)
 }
 
 // recordModelCallUsage 写 model_call_hourly；失败与无 usage 的成功调用也计次
@@ -183,7 +192,7 @@ func recordModelCallUsage(
 	started time.Time,
 	usage *schema.TokenUsage,
 	details *contract.TokenUsageDetails,
-	failed bool,
+	cause error,
 ) {
 	if task == "" || cfg.Model == "" {
 		return
@@ -197,7 +206,8 @@ func recordModelCallUsage(
 		SessionID:       sessionID,
 		RequestType:     requestType,
 		Duration:        time.Since(started),
-		Failed:          failed,
+		Failed:          cause != nil,
+		FailureCause:    cause,
 		UsageReported:   usage != nil,
 	}
 	if usage != nil {
@@ -301,7 +311,7 @@ func (c *usageRecordingEmbeddingClient) record(ctx context.Context, task, reques
 	if err == nil {
 		usage = result.Usage
 	}
-	recordModelCallUsage(sink, c.cfg, task, requestType, sessionID, started, usage, nil, err != nil)
+	recordModelCallUsage(sink, c.cfg, task, requestType, sessionID, started, usage, nil, err)
 	sink.RecordModelTaskUsage(modelstats.ModelTaskUsageRecord{
 		Timestamp:       time.Now(),
 		Task:            task,
@@ -339,7 +349,7 @@ func (t *usageRecordingAudioTranscriber) Transcribe(ctx context.Context, req Aud
 	if err == nil {
 		usage = result.Usage
 	}
-	recordModelCallUsage(sink, t.cfg, task, requestType, sessionID, started, usage, nil, err != nil)
+	recordModelCallUsage(sink, t.cfg, task, requestType, sessionID, started, usage, nil, err)
 	sink.RecordModelTaskUsage(modelstats.ModelTaskUsageRecord{
 		Timestamp:       time.Now(),
 		Task:            task,
