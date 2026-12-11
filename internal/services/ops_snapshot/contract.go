@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -66,11 +67,51 @@ func Authorize(w http.ResponseWriter, r *http.Request, token string) bool {
 
 const LatencyBucketCount = 12
 
+const (
+	MaxRecentFailures = 12
+	// JSON 转义会放大字符串，宿主的读取上限需覆盖最坏情况。
+	MaxWorkerSnapshotBytes = 256 << 10
+)
+
+type RecentFailure struct {
+	OccurredAt        time.Time `json:"occurred_at"`
+	Task              string    `json:"task"`
+	RequestType       string    `json:"request_type,omitempty"`
+	Provider          string    `json:"provider,omitempty"`
+	Model             string    `json:"model,omitempty"`
+	RequestID         string    `json:"request_id,omitempty"`
+	ProviderRequestID string    `json:"provider_request_id,omitempty"`
+	Operation         string    `json:"operation,omitempty"`
+	HTTPStatus        int       `json:"http_status,omitempty"`
+	DurationMS        int64     `json:"duration_ms"`
+	Error             string    `json:"error"`
+	ErrorTruncated    bool      `json:"error_truncated,omitempty"`
+}
+
 func LatencyBoundsMS() [LatencyBucketCount - 1]int64 {
 	return [...]int64{100, 250, 500, 1000, 2000, 3000, 5000, 10000, 20000, 60000, 120000}
 }
 
+type ModelFailureReasons struct {
+	BadRequest      uint64 `json:"bad_request"`
+	AuthDenied      uint64 `json:"auth_denied"`
+	PaymentRequired uint64 `json:"payment_required"`
+	NotFound        uint64 `json:"not_found"`
+	PayloadTooLarge uint64 `json:"payload_too_large"`
+	RateLimited     uint64 `json:"rate_limited"`
+	UpstreamServer  uint64 `json:"upstream_5xx"`
+	OtherHTTP       uint64 `json:"other_http"`
+	Timeout         uint64 `json:"timeout"`
+	Aborted         uint64 `json:"aborted"`
+	ConsumerClosed  uint64 `json:"consumer_closed"`
+	Network         uint64 `json:"network"`
+	EmptyResponse   uint64 `json:"empty_response"`
+	Parse           uint64 `json:"parse"`
+	Other           uint64 `json:"other"`
+}
+
 type Model struct {
+	FailureReasons       ModelFailureReasons        `json:"failure_reasons"`
 	Attempts             uint64                     `json:"attempts"`
 	Failures             uint64                     `json:"failures"`
 	UsageSamples         uint64                     `json:"usage_samples"`
@@ -84,11 +125,12 @@ type Model struct {
 }
 
 type Worker struct {
-	Revision             string `json:"revision"`
-	StartedAt            string `json:"started_at"`
-	MessageCountersReady bool   `json:"message_counters_ready"`
-	Inbound              int64  `json:"inbound"`
-	Outbound             int64  `json:"outbound"`
-	All                  *Model `json:"model_calls,omitempty"`
-	Replyer              *Model `json:"replyer_calls,omitempty"`
+	Revision             string          `json:"revision"`
+	StartedAt            string          `json:"started_at"`
+	MessageCountersReady bool            `json:"message_counters_ready"`
+	Inbound              int64           `json:"inbound"`
+	Outbound             int64           `json:"outbound"`
+	All                  *Model          `json:"model_calls,omitempty"`
+	Replyer              *Model          `json:"replyer_calls,omitempty"`
+	RecentFailures       []RecentFailure `json:"recent_failures,omitempty"`
 }

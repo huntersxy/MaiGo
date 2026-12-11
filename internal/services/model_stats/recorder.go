@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"MaiGo/internal/llm_models/contract"
 	"MaiGo/internal/services/ops_snapshot"
 	statschema "MaiGo/internal/services/statistics/schema"
 
@@ -75,6 +76,10 @@ type ModelUsageRecord struct {
 	RequestType      string
 	Duration         time.Duration
 	Failed           bool
+	FailureCause     error  `json:"-"` // 仅用于本次采集，不持久化
+	FailureRequestID string `json:"-"`
+	FailureSecret    string `json:"-"`
+	SuppressDetail   bool   `json:"-"`
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
@@ -100,6 +105,8 @@ type Recorder struct {
 	opsEnabled       bool
 	opsAll           opssnapshot.Model
 	opsReplyer       opssnapshot.Model
+	opsFailures      []opssnapshot.RecentFailure
+	opsFailureNext   int
 	mu               sync.Mutex
 	pending          map[key]aggregate
 	pendingUsage     []usageRecord
@@ -214,9 +221,17 @@ func (r *Recorder) RecordModelUsage(record ModelUsageRecord) {
 	}
 	seconds := math.RoundToEven(duration.Seconds()*1000) / 1000
 	k := key{Bucket: now.UTC().Truncate(time.Hour), Task: task, Model: model}
+	var failure opssnapshot.RecentFailure
+	includeFailureDetail := r.opsEnabled && record.Failed && !record.SuppressDetail
+	if includeFailureDetail {
+		failure = recentOpsFailure(record, now, duration.Milliseconds())
+	}
 	r.mu.Lock()
 	if r.opsEnabled {
 		recordOpsModel(&r.opsAll, record, duration.Milliseconds())
+		if includeFailureDetail {
+			r.appendOpsFailure(failure)
+		}
 		if task == "replyer" {
 			recordOpsModel(&r.opsReplyer, record, duration.Milliseconds())
 		}
@@ -433,9 +448,12 @@ func Handler(task, modelName string) callbacks.Handler {
 				recorder.RecordUsage(task, modelName, elapsed(ctx), false, prompt, completion, total, cacheHit, reported)
 				return ctx
 			},
-			OnError: func(ctx context.Context, _ *callbacks.RunInfo, _ error) context.Context {
+			OnError: func(ctx context.Context, _ *callbacks.RunInfo, err error) context.Context {
 				if !ClientUsageRecording(ctx) {
-					recorder.Record(task, modelName, elapsed(ctx), true, 0, false)
+					recorder.RecordModelUsage(ModelUsageRecord{
+						Task: task, Model: modelName, Duration: elapsed(ctx), Failed: true, FailureCause: err,
+						SuppressDetail: contract.RequestSnapshotsSuppressed(ctx),
+					})
 				}
 				return ctx
 			},
