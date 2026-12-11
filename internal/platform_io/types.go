@@ -2,9 +2,14 @@
 package platformio
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
+
+const DeliveryUnconfirmedKey = "delivery_unconfirmed"
+
+var ErrDeliveryUnconfirmed = errors.New("消息投递未确认")
 
 // DriverKind 底层收发驱动类型，对齐 MaiBot platform_io.types.DriverKind
 type DriverKind string

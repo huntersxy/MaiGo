@@ -818,9 +818,9 @@ func (r *Runtime) ExpandMessageIDAliases(arguments map[string]any) map[string]an
 	}
 	history := r.History()
 	ids := make([]string, 0, len(history))
-	for _, message := range history {
-		if message.MessageID != "" {
-			ids = append(ids, message.MessageID)
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].MessageID != "" {
+			ids = append(ids, history[i].MessageID)
 		}
 	}
 	expanded := ExpandMessageIDAliases(arguments, BuildAliasMap(ids))

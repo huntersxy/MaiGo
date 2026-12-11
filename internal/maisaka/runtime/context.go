@@ -239,6 +239,17 @@ func (a *Agent) buildConversationToolContext(ctx context.Context, kind string, t
 			}
 			return senderID, true
 		},
+		ResolveReplyMessageID: func(msgID string) (string, error) {
+			var history []maisaka.ContextMessage
+			if runtime := session.MaisakaRuntime(); runtime != nil {
+				history = runtime.History()
+			}
+			target, err := resolveReplyMessage(history, msgID)
+			if target == nil {
+				return "", err
+			}
+			return target.MessageID, nil
+		},
 		ReplyerCallback: func(callCtx context.Context, replyReference string, msgID string, replyToolArgs map[string]any) (tools.ReplyerCallbackResult, error) {
 			var target *maisaka.ContextMessage
 			var history []maisaka.ContextMessage

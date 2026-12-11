@@ -315,6 +315,9 @@ func convertReplyResult(ctx context.Context, output map[string]any) StructuredTo
 // 与 :655-670 的 sent_message_ids/send_results/quote_probability/reply_supplement/reply_extensions
 func maisakaReplyMetadata(output map[string]any) map[string]any {
 	metadata := map[string]any{}
+	if maisakaBoolValue(output["delivery_unconfirmed"]) {
+		metadata["delivery_unconfirmed"] = true
+	}
 	if status := maisakaStringValue(output["emoji_attachment_status"]); status != "" {
 		metadata["emoji_attachment_status"] = status
 	}

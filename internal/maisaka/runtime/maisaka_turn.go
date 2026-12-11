@@ -792,6 +792,9 @@ func agenticMessageToMaisaka(message *schema.AgenticMessage, transcriptID uint) 
 				Emojis:         emojis,
 				TranscriptID:   transcriptID,
 			}
+			if extraString(message.Extra, "source") == "internal_task" {
+				convertedMessage.MetadataBoolSet("internal_task", true)
+			}
 			if raw, ok := convertedMessage.Metadata["message_id"].(string); ok {
 				convertedMessage.MessageID = raw
 			}

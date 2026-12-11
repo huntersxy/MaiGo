@@ -2,13 +2,49 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"MaiGo/internal/common/database"
 	"MaiGo/internal/maisaka"
 	"MaiGo/internal/maisaka/builtin_tool"
+	"MaiGo/internal/platform_io"
 )
+
+func resolveReplyMessage(history []maisaka.ContextMessage, msgID string) (*maisaka.ContextMessage, error) {
+	if msgID == "" {
+		return nil, nil
+	}
+	messageIDs := make([]string, 0, len(history))
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].MessageID != "" {
+			messageIDs = append(messageIDs, history[i].MessageID)
+		}
+	}
+	if expanded, ok := maisaka.ExpandMessageIDAliases(msgID, maisaka.BuildAliasMap(messageIDs)).(string); ok && expanded != "" {
+		msgID = expanded
+	}
+	internal := false
+	for i := len(history) - 1; i >= 0; i-- {
+		message := &history[i]
+		if message.MessageID != msgID {
+			continue
+		}
+		if message.MetadataBool("internal_task") || message.Source == "internal_task" || message.Source == "agent_message" || message.MetadataString("kind") == maisaka.ToolResultMediaKind {
+			internal = true
+			continue
+		}
+		if message.Role != maisaka.RoleTool && message.Source != maisaka.SourceToolResult && message.Source != maisaka.SourceReference {
+			return message, nil
+		}
+	}
+	if internal {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("未找到要回复的目标消息，msg_id=%s。请从当前会话可见消息中重选。", maisaka.ToDisplayMessageID(msgID))
+}
 
 // doReplySend 发送可见回复并回传逐段真实结果，对齐 Python reply.execute_reply 的发送循环
 func (a *Agent) doReplySend(ctx context.Context, session *Session, kind string, targetID int64, content string, replyTo int64, mentions []int64) (tools.ReplySendOutcome, error) {
@@ -42,11 +78,11 @@ func (a *Agent) doReplySendWith(ctx context.Context, session *Session, kind stri
 	} else {
 		results, err = a.sendGroupSpeakSegmentsDetailed(ctx, targetID, segments, replyTo, effectiveReplyTo, mentions, send, true)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
 		return tools.ReplySendOutcome{}, err
 	}
 	outcome.Segments = results
-	outcome.Sent = len(results) > 0
+	outcome.Sent = err == nil && len(results) > 0
 	for _, result := range results {
 		if !result.Success {
 			outcome.Sent = false
@@ -56,7 +92,7 @@ func (a *Agent) doReplySendWith(ctx context.Context, session *Session, kind stri
 	if len(results) > 0 {
 		outcome.EffectiveSetQuote = results[0].SetQuote
 	}
-	return outcome, nil
+	return outcome, err
 }
 
 // resolveMessageAuthor 按 msg_id 解析消息作者，供 reply 回执显示目标称呼

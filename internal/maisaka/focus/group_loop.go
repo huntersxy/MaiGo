@@ -491,6 +491,10 @@ func (g *GroupRuntime) executeTools(ctx context.Context, response maisaka.ChatRe
 			"card":          result.Metadata["monitor_card"],
 			"sub_cards":     result.Metadata["monitor_sub_cards"],
 		}
+		if result.ReplyDeliveryUnconfirmed() {
+			item["delivery_unconfirmed"] = true
+			paused = true
+		}
 		monitor = append(monitor, item)
 		_ = g.Checkpoint(ctx)
 		pauseExecution, _ := result.Metadata["pause_execution"].(bool)
@@ -546,6 +550,12 @@ func (g *GroupRuntime) emitResponse(eventType string, response maisaka.ChatRespo
 		endReason = "tool_pause:wait"
 	} else if finished {
 		endReason = "planner_no_tool_end"
+		for _, item := range tools {
+			if item["delivery_unconfirmed"] == true {
+				endReason = maisaka.CycleEndReplyUnconfirmed
+				break
+			}
+		}
 	}
 	g.mu.Unlock()
 	if len(memberIDs) == 0 {

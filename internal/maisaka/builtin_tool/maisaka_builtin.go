@@ -14,6 +14,7 @@ import (
 	"MaiGo/internal/maisaka"
 	maisakactx "MaiGo/internal/maisaka/context"
 	"MaiGo/internal/person_info"
+	"MaiGo/internal/platform_io"
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/components/tool"
@@ -78,7 +79,7 @@ func (p ReplyAttachPicture) pictureIndex() int {
 }
 
 type ReplyInput struct {
-	MsgID string `json:"msg_id,omitempty" jsonschema:"description=要回复的消息 msg_id"`
+	MsgID string `json:"msg_id,omitempty" jsonschema:"description=可选。要回复的真实聊天消息 msg_id；省略或留空表示向当前会话主动发言。"`
 	// AfterReply 回复成功后的行为：continue/wait
 	AfterReply *string `json:"after_reply,omitempty" jsonschema:"description=回复发送成功后的行为：continue 继续思考和调用工具；wait（默认）暂停，未填 wait_seconds 则结束本轮，填写 wait_seconds 则定时再判断"`
 	// WaitSeconds after_reply=wait 时的等待秒数；nil 表示结束本轮
@@ -157,7 +158,8 @@ type ReplyOutput struct {
 	// TargetUserName 目标消息作者显示名，对齐 Python target_user_name
 	TargetUserName string `json:"target_user_name"`
 	// SendFailed 正文生成成功但发送失败，失败分支需要保留 structured_content
-	SendFailed bool `json:"send_failed,omitempty"`
+	SendFailed          bool `json:"send_failed,omitempty"`
+	DeliveryUnconfirmed bool `json:"delivery_unconfirmed,omitempty"`
 	// SentMessageIDs 已送达消息编号，对齐 Python reply_metadata.sent_message_ids
 	SentMessageIDs []string `json:"sent_message_ids,omitempty"`
 	// QuoteProbability 引用抽样概率，对齐 Python reply_metadata.quote_probability
@@ -207,6 +209,17 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	if content == "" {
 		content = strings.TrimSpace(input.Text)
 	}
+	tc := GetToolContext(ctx)
+	if !input.ReplyerGenerated && tc != nil && tc.ResolveReplyMessageID != nil && strings.TrimSpace(input.MsgID) != "" {
+		msgID, err := tc.ResolveReplyMessageID(strings.TrimSpace(input.MsgID))
+		if err != nil {
+			return &maisakaStubOutput{Success: false, Message: err.Error()}, nil
+		}
+		input.MsgID = msgID
+		if msgID == "" {
+			input.ReplyTo = 0
+		}
+	}
 	replyTo := input.ReplyTo
 	if replyTo == 0 {
 		replyTo = parseMessageIDAlias(input.MsgID)
@@ -218,7 +231,6 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 		zap.L().Debug("目标消息 ID 不是数字，按不引用发送",
 			zap.String("plugin_msg_id", msgID))
 	}
-	tc := GetToolContext(ctx)
 	botUserID := ""
 	if tc != nil {
 		if tc.ResolveBotAccount != nil {
@@ -324,6 +336,10 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	}
 	if voiceMode == VoiceModeOnly {
 		if err := sendReplyVoiceOnly(ctx, content, replyTo); err != nil {
+			out := &ReplyOutput{Content: content, ReplyTo: replyTo, MsgID: input.MsgID, SetQuote: replyTo != 0}
+			if out.markDeliveryUnconfirmed(err) {
+				return out, nil
+			}
 			return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
 		}
 		out := &ReplyOutput{
@@ -357,7 +373,9 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	if !outcome.Sent {
 		// 对齐 Python reply 发送失败分支：正文已生成但发送失败时保留 structured_content
 		out.Success = false
-		out.Message = "可见回复生成成功，但发送失败。"
+		if !out.DeliveryUnconfirmed {
+			out.Message = "可见回复生成成功，但发送失败。"
+		}
 		out.SendFailed = true
 		return out, nil
 	}
@@ -369,10 +387,24 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	}
 	if voiceMode == VoiceModeWithText {
 		if err := sendReplyVoiceWithText(ctx, content); err != nil {
+			if out.markDeliveryUnconfirmed(err) {
+				return out, nil
+			}
 			return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
 		}
 	}
 	return finishReplyAttachments(ctx, tc, out, replyTo, pictures, emojiAttachment, emojiResolveErr, afterReply, input.WaitSeconds)
+}
+
+func (out *ReplyOutput) markDeliveryUnconfirmed(err error) bool {
+	if !errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+		return false
+	}
+	out.Success = false
+	out.SendFailed = true
+	out.DeliveryUnconfirmed = true
+	out.Message = "回复投递未确认，本轮不自动重发：" + err.Error()
+	return true
 }
 
 func finishReplyAttachments(ctx context.Context, tc *ToolContext, out *ReplyOutput, replyTo int64, pictures []resolvedReplyPicture, emojiAttachment *EmojiAttachment, emojiResolveErr error, afterReply string, waitSeconds *int) (*ReplyOutput, error) {
@@ -383,6 +415,9 @@ func finishReplyAttachments(ctx context.Context, tc *ToolContext, out *ReplyOutp
 				continue
 			}
 			if err := tc.SendImageURLCallback(attachmentCtx, picture.Path); err != nil {
+				if out.markDeliveryUnconfirmed(err) {
+					return out, nil
+				}
 				return nil, fmt.Errorf("发送回复图片失败: %w", err)
 			}
 		}
@@ -396,6 +431,9 @@ func finishReplyAttachments(ctx context.Context, tc *ToolContext, out *ReplyOutp
 		}
 		if sendErr != nil {
 			out.EmojiAttachmentStatus = "send_failed"
+			if out.markDeliveryUnconfirmed(sendErr) {
+				return out, nil
+			}
 			out.Message = fmt.Sprintf("正文已发送，表情发送失败：%v", sendErr)
 		} else {
 			out.EmojiAttachmentStatus = "sent"
@@ -418,6 +456,10 @@ func sendReplyContent(ctx context.Context, content string, replyTo int64, mentio
 	outcome := ReplySendOutcome{SetQuote: replyTo != 0, EffectiveSetQuote: replyTo != 0, Sent: true}
 	if tc == nil || tc.ReplySendCallback == nil {
 		if _, err := speakContent(ctx, content, replyTo, mentions); err != nil {
+			if out.markDeliveryUnconfirmed(err) {
+				outcome.Sent = false
+				return out, outcome, nil
+			}
 			return nil, ReplySendOutcome{}, err
 		}
 		out.ReplySegments = []string{content}
@@ -425,7 +467,7 @@ func sendReplyContent(ctx context.Context, content string, replyTo int64, mentio
 		return out, outcome, nil
 	}
 	result, err := tc.ReplySendCallback(ctx, tc.TargetID, content, replyTo, mentions)
-	if err != nil {
+	if err != nil && !out.markDeliveryUnconfirmed(err) {
 		return nil, ReplySendOutcome{}, err
 	}
 	outcome = result
