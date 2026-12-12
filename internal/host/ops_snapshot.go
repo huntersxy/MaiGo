@@ -28,8 +28,15 @@ type opsWorkerTarget struct {
 }
 
 type opsMemory struct {
-	CurrentBytes uint64  `json:"current_bytes"`
-	PeakBytes    *uint64 `json:"peak_bytes,omitempty"`
+	CurrentBytes      uint64  `json:"current_bytes"`
+	PeakBytes         *uint64 `json:"peak_bytes,omitempty"`
+	AnonBytes         *uint64 `json:"anon_bytes,omitempty"`
+	FileBytes         *uint64 `json:"file_bytes,omitempty"`
+	InactiveFileBytes *uint64 `json:"inactive_file_bytes,omitempty"`
+	KernelBytes       *uint64 `json:"kernel_bytes,omitempty"`
+	SwapCurrentBytes  *uint64 `json:"swap_current_bytes,omitempty"`
+	OOMEvents         *uint64 `json:"oom_events,omitempty"`
+	OOMKills          *uint64 `json:"oom_kills,omitempty"`
 }
 
 type opsHostSnapshot struct {
@@ -156,10 +163,43 @@ func snapshotCgroupMemory() *opsMemory {
 		}
 		root := filepath.Join("/sys/fs/cgroup", path)
 		if current := readOpsUint(filepath.Join(root, "memory.current")); current != nil {
-			return &opsMemory{CurrentBytes: *current, PeakBytes: readOpsUint(filepath.Join(root, "memory.peak"))}
+			return readOpsMemory(root, *current)
 		}
 	}
 	return nil
+}
+
+func readOpsMemory(root string, current uint64) *opsMemory {
+	memory := &opsMemory{
+		CurrentBytes:     current,
+		PeakBytes:        readOpsUint(filepath.Join(root, "memory.peak")),
+		SwapCurrentBytes: readOpsUint(filepath.Join(root, "memory.swap.current")),
+	}
+	readOpsMemoryFields(filepath.Join(root, "memory.stat"), map[string]**uint64{
+		"anon": &memory.AnonBytes, "file": &memory.FileBytes,
+		"inactive_file": &memory.InactiveFileBytes, "kernel": &memory.KernelBytes,
+	})
+	readOpsMemoryFields(filepath.Join(root, "memory.events"), map[string]**uint64{
+		"oom": &memory.OOMEvents, "oom_kill": &memory.OOMKills,
+	})
+	return memory
+}
+
+func readOpsMemoryFields(path string, fields map[string]**uint64) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		field, value, ok := strings.Cut(line, " ")
+		target := fields[field]
+		if !ok || target == nil {
+			continue
+		}
+		if n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil {
+			*target = &n
+		}
+	}
 }
 
 func readOpsUint(path string) *uint64 {
