@@ -18,6 +18,8 @@ RestartSec=3
 LimitNOFILE=65536
 # 宿主进程独立 cgroup，maigo_metrics.py 按该切片采集 RSS/CPU
 MemoryAccounting=yes
+# 优先回收文件缓存以控制整套服务工作集；保留可回收空间，不设硬 OOM 上限
+MemoryHigh=300M
 CPUAccounting=yes
 
 [Install]
