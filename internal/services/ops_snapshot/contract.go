@@ -133,4 +133,5 @@ type Worker struct {
 	All                  *Model          `json:"model_calls,omitempty"`
 	Replyer              *Model          `json:"replyer_calls,omitempty"`
 	RecentFailures       []RecentFailure `json:"recent_failures,omitempty"`
+	ProcessWriteBytes    *uint64         `json:"process_write_bytes,omitempty"`
 }
