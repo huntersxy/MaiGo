@@ -712,11 +712,15 @@ func (s *SearchHitService) paragraphScopeIdentity(paragraph map[string]any) (str
 }
 
 const maxRetrievalScopeCacheEntries = 16
+const maxRetrievalScopeCacheBytes = 8 << 20
+const retrievalScopeCacheIDOverhead = 48
 
 type retrievalScopeCacheBucket struct {
 	mu      sync.Mutex
 	version uint64
 	entries map[string]*RetrievalScope
+	weights map[string]int
+	weight  int
 	order   []string
 }
 
@@ -726,7 +730,10 @@ func scopeCacheForStore(store *storage.Store) *retrievalScopeCacheBucket {
 	if existing, ok := retrievalScopeCaches.Load(store); ok {
 		return existing.(*retrievalScopeCacheBucket)
 	}
-	bucket := &retrievalScopeCacheBucket{entries: make(map[string]*RetrievalScope, 4)}
+	bucket := &retrievalScopeCacheBucket{
+		entries: make(map[string]*RetrievalScope, 4),
+		weights: make(map[string]int, 4),
+	}
 	actual, _ := retrievalScopeCaches.LoadOrStore(store, bucket)
 	return actual.(*retrievalScopeCacheBucket)
 }
@@ -745,6 +752,8 @@ func (b *retrievalScopeCacheBucket) get(version uint64, cacheKey string) (*Retri
 	if b.version != version {
 		if len(b.entries) > 0 {
 			b.entries = make(map[string]*RetrievalScope, 4)
+			b.weights = make(map[string]int, 4)
+			b.weight = 0
 			b.order = b.order[:0]
 		}
 		b.version = version
@@ -759,19 +768,58 @@ func (b *retrievalScopeCacheBucket) put(version uint64, cacheKey string, scope *
 	defer b.mu.Unlock()
 	if b.version != version {
 		b.entries = make(map[string]*RetrievalScope, 4)
+		b.weights = make(map[string]int, 4)
+		b.weight = 0
 		b.order = b.order[:0]
 		b.version = version
 	}
-	if _, exists := b.entries[cacheKey]; !exists {
-		if len(b.order) >= maxRetrievalScopeCacheEntries {
-			evict := b.order[0]
-			copy(b.order, b.order[1:])
-			b.order = b.order[:len(b.order)-1]
-			delete(b.entries, evict)
-		}
-		b.order = append(b.order, cacheKey)
+	weight := retrievalScopeCacheWeight(scope)
+	if weight > maxRetrievalScopeCacheBytes {
+		return
 	}
+	if oldWeight := b.weights[cacheKey]; oldWeight > 0 {
+		b.weight -= oldWeight
+		delete(b.weights, cacheKey)
+		delete(b.entries, cacheKey)
+		for index, key := range b.order {
+			if key == cacheKey {
+				copy(b.order[index:], b.order[index+1:])
+				b.order = b.order[:len(b.order)-1]
+				break
+			}
+		}
+	}
+	for b.weight+weight > maxRetrievalScopeCacheBytes || len(b.order) >= maxRetrievalScopeCacheEntries {
+		if len(b.order) == 0 {
+			return
+		}
+		evict := b.order[0]
+		copy(b.order, b.order[1:])
+		b.order = b.order[:len(b.order)-1]
+		b.weight -= b.weights[evict]
+		delete(b.weights, evict)
+		delete(b.entries, evict)
+	}
+	b.order = append(b.order, cacheKey)
 	b.entries[cacheKey] = scope
+	b.weights[cacheKey] = weight
+	b.weight += weight
+}
+
+func retrievalScopeCacheWeight(scope *RetrievalScope) int {
+	weight := len(scope.Key) + len(scope.Identity) + 256
+	for _, ids := range []map[string]struct{}{
+		scope.ParagraphIDs, scope.RelationIDs, scope.EntityIDs, scope.EpisodeIDs,
+	} {
+		for id := range ids {
+			itemWeight := len(id) + retrievalScopeCacheIDOverhead
+			if weight > maxRetrievalScopeCacheBytes-itemWeight {
+				return maxRetrievalScopeCacheBytes + 1
+			}
+			weight += itemWeight
+		}
+	}
+	return weight
 }
 
 func computeRetrievalScopeIdentity(scope *RetrievalScope) string {
