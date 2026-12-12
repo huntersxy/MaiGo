@@ -93,6 +93,8 @@ func (s *PersistentExpressionVectorStore) loadLocked() error {
 	s.persistedUpdatedAt = ""
 	s.persistedVectorsFile = ""
 	s.persistedArrayShapes = nil
+	s.persistedArrays = nil
+	s.persistedArraysFile = nil
 	s.metaDirty = true
 	s.vectorsDirty = true
 	if !legacyInline && payload.Version == expressionVectorIndexFileVersion && payload.VectorsFile != "" {
@@ -140,6 +142,8 @@ func (s *PersistentExpressionVectorStore) resetLocked() {
 	s.persistedUpdatedAt = ""
 	s.persistedVectorsFile = ""
 	s.persistedArrayShapes = nil
+	s.persistedArrays = nil
+	s.persistedArraysFile = nil
 	s.metaDirty = true
 	s.vectorsDirty = true
 	s.generatedAt = ""
@@ -695,9 +699,11 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 	if !s.hasPersistedVectors || !expressionVectorArrayShapesEqual(shapes, s.persistedArrayShapes) {
 		vectorsDirty = true
 	}
-	_, vectorsErr := os.Stat(s.vectorsFile)
-	reuseVectors := !vectorsDirty && s.vectorsFile != "" && vectorsErr == nil
-	if reuseVectors && !s.metaDirty && s.hasPersistedMetadata {
+	vectorsFile, vectorsErr := os.Stat(s.vectorsFile)
+	reuseVectors := s.vectorsFile != "" && vectorsErr == nil &&
+		(!vectorsDirty || (sameExpressionVectorFile(vectorsFile, s.persistedArraysFile) &&
+			expressionVectorArraysBitEqual(arrays, s.persistedArrays)))
+	if reuseVectors && !vectorsDirty && !s.metaDirty && s.hasPersistedMetadata {
 		if _, err := os.Stat(s.path); err == nil {
 			unchanged, err := s.isPersistedMetadataUnchangedLocked(payload, activeMarker)
 			if err != nil {
@@ -713,6 +719,7 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 	nextVectorsDigest := s.persistedVectors
 	var backing *expressionVectorMapping
 	var mappedVectors map[string]expressionVectorArray
+	var mappedFile os.FileInfo
 	var mappingErr error
 	committed := false
 	if !reuseVectors {
@@ -726,6 +733,9 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 			return err
 		}
 		backing, mappedVectors, mappingErr = mapWrittenExpressionVectors(nextVectorsPath, s.profiles)
+		if mappingErr == nil {
+			mappedFile, _ = os.Stat(nextVectorsPath)
+		}
 		defer func() {
 			if !committed {
 				backing.close()
@@ -762,10 +772,18 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 	s.hasPersistedVectors = true
 	s.metaDirty = false
 	s.vectorsDirty = false
-	if !reuseVectors && mappingErr == nil {
+	if !reuseVectors && mappingErr == nil || reuseVectors && vectorsDirty {
 		s.vectorViews.Lock()
-		for marker, vectors := range mappedVectors {
-			s.profiles[marker].vectors = vectors
+		if !reuseVectors {
+			// Keep exact on-disk arrays independently of later profile mutation.
+			for marker, vectors := range mappedVectors {
+				arrays[s.profiles[marker].metadata.VectorsKey] = vectors
+			}
+			s.persistedArrays = arrays
+			s.persistedArraysFile = mappedFile
+		}
+		for _, profile := range s.profiles {
+			profile.vectors = s.persistedArrays[profile.metadata.VectorsKey]
 		}
 		active := s.profiles[activeMarker]
 		s.mem.mu.Lock()
@@ -780,10 +798,14 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 			}
 		}
 		s.mem.mu.Unlock()
-		s.vectorBacking.close()
-		s.vectorBacking = backing
+		if !reuseVectors {
+			s.vectorBacking.close()
+			s.vectorBacking = backing
+		}
 		s.vectorViews.Unlock()
 	} else if mappingErr != nil {
+		s.persistedArrays = nil
+		s.persistedArraysFile = nil
 		zap.L().Warn("表达向量只读映射不可用", zap.Error(mappingErr))
 	}
 	s.removeEmbeddingFailuresFileLocked()
@@ -793,6 +815,38 @@ func (s *PersistentExpressionVectorStore) writeExpressionVectorIndexLocked(activ
 		s.removeObsoleteExpressionVectorFile(oldVectorsPath)
 	}
 	return nil
+}
+
+func sameExpressionVectorFile(current, previous os.FileInfo) bool {
+	return current != nil && previous != nil && os.SameFile(current, previous) &&
+		current.Size() == previous.Size() && current.ModTime().Equal(previous.ModTime())
+}
+
+func expressionVectorArraysBitEqual(left, right map[string]expressionVectorArray) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, arr := range left {
+		old, ok := right[key]
+		if !ok || arr.rows != old.rows || arr.cols != old.cols {
+			return false
+		}
+		for row := 0; row < arr.rows; row++ {
+			a, b := arr.row(row), old.row(row)
+			if len(a) != len(b) {
+				return false
+			}
+			if len(a) == 0 || &a[0] == &b[0] {
+				continue
+			}
+			for col, value := range a {
+				if math.Float32bits(value) != math.Float32bits(b[col]) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func expressionVectorArrayShapesEqual(left, right map[string][2]int) bool {
