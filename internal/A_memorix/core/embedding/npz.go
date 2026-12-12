@@ -87,18 +87,29 @@ func readNPZCompressed(path string) (map[string][]float32, error) {
 	}
 	defer reader.Close()
 	entries := make(map[string][]float32, len(reader.File))
+	currentBytes := 0
 	for _, file := range reader.File {
 		if file.FileInfo().IsDir() || !strings.HasSuffix(file.Name, ".npy") {
 			continue
+		}
+		if len(entries) >= embeddingManagerCacheMaxEntries {
+			break
+		}
+		remaining := embeddingManagerCacheMaxBytes - currentBytes
+		if remaining <= 0 {
+			break
 		}
 		handle, err := file.Open()
 		if err != nil {
 			return nil, err
 		}
-		data, readErr := io.ReadAll(handle)
+		data, readErr := io.ReadAll(io.LimitReader(handle, int64(remaining)+1))
 		closeErr := handle.Close()
 		if readErr != nil {
 			return nil, readErr
+		}
+		if len(data) > remaining {
+			continue
 		}
 		if closeErr != nil {
 			return nil, closeErr
@@ -107,7 +118,16 @@ func readNPZCompressed(path string) (map[string][]float32, error) {
 		if err != nil {
 			return nil, fmt.Errorf("解析缓存条目 %s 失败: %w", file.Name, err)
 		}
-		entries[strings.TrimSuffix(file.Name, ".npy")] = vector
+		key := strings.TrimSuffix(file.Name, ".npy")
+		if embeddingManagerCacheWeight(key, vector) > embeddingManagerCacheMaxBytes {
+			continue
+		}
+		weight := embeddingManagerCacheWeight(key, vector)
+		if currentBytes+weight > embeddingManagerCacheMaxBytes {
+			continue
+		}
+		entries[key] = vector
+		currentBytes += weight
 	}
 	return entries, nil
 }

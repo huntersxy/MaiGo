@@ -13,8 +13,11 @@ import (
 	"MaiGo/internal/llm_models"
 )
 
-// textEmbeddingCacheMaxEntries 文本向量缓存上限，对齐 TEXT_EMBEDDING_CACHE_MAX_ENTRIES
-const textEmbeddingCacheMaxEntries = 2048
+const (
+	textEmbeddingCacheMaxEntries = 128
+	textEmbeddingCacheMaxBytes   = 512 << 10
+	dimensionCacheMaxEntries     = 16
+)
 
 // dimensionCacheEntry 进程级维度缓存条目，对应 (dimension, model_name, provider_name)
 type dimensionCacheEntry struct {
@@ -30,6 +33,7 @@ var (
 	globalTextEmbeddingCacheMu sync.Mutex
 	globalTextEmbeddingCache   = map[embeddingTextCacheKey]*list.Element{}
 	globalTextEmbeddingOrder   = list.New()
+	globalTextEmbeddingBytes   int
 )
 
 // embeddingTextCacheKey 文本向量缓存键，对应 (模型身份, 维度, 文本)
@@ -137,21 +141,37 @@ func lookupGlobalTextEmbedding(key embeddingTextCacheKey) ([]float32, bool) {
 func storeGlobalTextEmbedding(key embeddingTextCacheKey, vector []float32) {
 	globalTextEmbeddingCacheMu.Lock()
 	defer globalTextEmbeddingCacheMu.Unlock()
+	weight := globalTextEmbeddingWeight(key, vector)
+	if weight > textEmbeddingCacheMaxBytes {
+		return
+	}
 	if element, ok := globalTextEmbeddingCache[key]; ok {
+		globalTextEmbeddingBytes -= globalTextEmbeddingCacheEntryWeight(element)
 		globalTextEmbeddingOrder.Remove(element)
 		delete(globalTextEmbeddingCache, key)
 	}
 	element := globalTextEmbeddingOrder.PushBack(embeddingTextCacheEntry{key: key, vector: cloneVector(vector)})
 	globalTextEmbeddingCache[key] = element
-	for len(globalTextEmbeddingCache) > textEmbeddingCacheMaxEntries {
+	globalTextEmbeddingBytes += weight
+	for len(globalTextEmbeddingCache) > textEmbeddingCacheMaxEntries || globalTextEmbeddingBytes > textEmbeddingCacheMaxBytes {
 		oldest := globalTextEmbeddingOrder.Front()
 		if oldest == nil {
 			break
 		}
 		entry, _ := oldest.Value.(embeddingTextCacheEntry)
+		globalTextEmbeddingBytes -= globalTextEmbeddingWeight(entry.key, entry.vector)
 		globalTextEmbeddingOrder.Remove(oldest)
 		delete(globalTextEmbeddingCache, entry.key)
 	}
+}
+
+func globalTextEmbeddingWeight(key embeddingTextCacheKey, vector []float32) int {
+	return len(key.identity) + len(key.text) + len(vector)*4 + 96
+}
+
+func globalTextEmbeddingCacheEntryWeight(element *list.Element) int {
+	entry, _ := element.Value.(embeddingTextCacheEntry)
+	return globalTextEmbeddingWeight(entry.key, entry.vector)
 }
 
 // getGlobalDimensionCache 查询进程级维度缓存
@@ -166,6 +186,9 @@ func getGlobalDimensionCache(key string) (dimensionCacheEntry, bool) {
 func storeGlobalDimensionCache(key string, entry dimensionCacheEntry) {
 	globalDimensionCacheMu.Lock()
 	defer globalDimensionCacheMu.Unlock()
+	if _, exists := globalDimensionCache[key]; !exists && len(globalDimensionCache) >= dimensionCacheMaxEntries {
+		globalDimensionCache = make(map[string]dimensionCacheEntry, dimensionCacheMaxEntries)
+	}
 	globalDimensionCache[key] = entry
 }
 
@@ -177,6 +200,7 @@ func resetGlobalEmbeddingCaches() {
 	globalTextEmbeddingCacheMu.Lock()
 	globalTextEmbeddingCache = map[embeddingTextCacheKey]*list.Element{}
 	globalTextEmbeddingOrder = list.New()
+	globalTextEmbeddingBytes = 0
 	globalTextEmbeddingCacheMu.Unlock()
 }
 

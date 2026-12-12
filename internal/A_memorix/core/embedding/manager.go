@@ -17,6 +17,11 @@ import (
 
 var managerLogger = zap.L().Named("A_Memorix.EmbeddingManager")
 
+const (
+	embeddingManagerCacheMaxEntries = 128
+	embeddingManagerCacheMaxBytes   = 512 << 10
+)
+
 // ErrLocalModelUnsupported Go 侧没有 sentence-transformers 对等实现
 // Python 在导入失败时抛 ImportError("sentence-transformers 未安装，请安装: pip install sentence-transformers")
 var ErrLocalModelUnsupported = errors.New(
@@ -45,10 +50,11 @@ type EmbeddingManager struct {
 	modelMu sync.RWMutex
 	model   TextEncoder
 
-	cacheMu        sync.Mutex
-	embeddingCache map[string][]float32
-	cacheHits      int
-	cacheMisses    int
+	cacheMu             sync.Mutex
+	embeddingCache      map[string][]float32
+	embeddingCacheBytes int
+	cacheHits           int
+	cacheMisses         int
 
 	totalEncoded atomic.Int64
 }
@@ -298,7 +304,7 @@ func (m *EmbeddingManager) EncodeWithCache(
 		}
 		m.cacheMu.Lock()
 		for index, text := range uncachedTexts {
-			m.embeddingCache[m.cacheKey(text)] = cloneVector(newEmbeddings[index])
+			m.storeEmbeddingLocked(m.cacheKey(text), newEmbeddings[index])
 		}
 		m.cacheMu.Unlock()
 		for index, absoluteIndex := range uncachedIndices {
@@ -319,6 +325,7 @@ func (m *EmbeddingManager) ClearCache() {
 	m.cacheMu.Lock()
 	count := len(m.embeddingCache)
 	m.embeddingCache = make(map[string][]float32)
+	m.embeddingCacheBytes = 0
 	m.cacheMu.Unlock()
 	managerLogger.Info(fmt.Sprintf("已清空缓存: %d 条", count))
 }
@@ -339,6 +346,27 @@ func (m *EmbeddingManager) CacheSize() int {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	return len(m.embeddingCache)
+}
+
+func (m *EmbeddingManager) storeEmbeddingLocked(key string, vector []float32) {
+	weight := embeddingManagerCacheWeight(key, vector)
+	if weight > embeddingManagerCacheMaxBytes {
+		return
+	}
+	if existing, ok := m.embeddingCache[key]; ok {
+		m.embeddingCacheBytes -= embeddingManagerCacheWeight(key, existing)
+	}
+	if len(m.embeddingCache) >= embeddingManagerCacheMaxEntries ||
+		m.embeddingCacheBytes+weight > embeddingManagerCacheMaxBytes {
+		m.embeddingCache = make(map[string][]float32)
+		m.embeddingCacheBytes = 0
+	}
+	m.embeddingCache[key] = cloneVector(vector)
+	m.embeddingCacheBytes += weight
+}
+
+func embeddingManagerCacheWeight(key string, vector []float32) int {
+	return len(key) + len(vector)*4 + 64
 }
 
 // GetModelInfo 获取模型信息，对齐 get_model_info

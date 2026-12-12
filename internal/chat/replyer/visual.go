@@ -32,8 +32,8 @@ const (
 	imageMaxSideHigh        = 1024
 	emojiMaxSide            = 256
 	defaultMaxImages        = 64
-	transcodedCacheCap      = 128
-	transcodedCacheMaxBytes = 16 << 20
+	transcodedCacheCap      = 32
+	transcodedCacheMaxBytes = 4 << 20
 )
 
 var supportedImageFormats = map[string]bool{

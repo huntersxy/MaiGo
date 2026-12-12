@@ -19,8 +19,8 @@ var errEmojiCacheResult = errors.New("visual: 表情缓存返回值类型异常"
 // 表情缩略图缓存常量
 const (
 	EmojiMaxSide         = 256
-	EmojiCacheMaxEntries = 512
-	EmojiCacheMaxBytes   = 32 << 20
+	EmojiCacheMaxEntries = 128
+	EmojiCacheMaxBytes   = 8 << 20
 )
 
 // PrepareEmojiImage 小图保持原样；大图取首帧并等比例缩小，保留透明度
@@ -93,6 +93,8 @@ func NewEmojiImageCache(maxBytes, maxEntries int) *EmojiImageCache {
 	if maxEntries <= 0 {
 		maxEntries = EmojiCacheMaxEntries
 	}
+	maxBytes = min(maxBytes, EmojiCacheMaxBytes)
+	maxEntries = min(maxEntries, EmojiCacheMaxEntries)
 	return &EmojiImageCache{items: ttlcache.New(
 		ttlcache.WithCapacity[string, ImagePart](uint64(maxEntries)),
 		ttlcache.WithMaxCost[string, ImagePart](uint64(maxBytes), emojiImageCost),
