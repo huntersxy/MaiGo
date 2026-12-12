@@ -43,8 +43,8 @@ const (
 	modelImageOverlap              = 24
 	modelImageMaxSegments          = 16
 	modelImageOmittedNotice        = "[图片因模型数量限制已省略]"
-	normalizedImageCacheMaxEntries = 64
-	normalizedImageCacheMaxBytes   = 8 << 20
+	normalizedImageCacheMaxEntries = 16
+	normalizedImageCacheMaxBytes   = 2 << 20
 )
 
 var imageConfigReaderPool = sync.Pool{

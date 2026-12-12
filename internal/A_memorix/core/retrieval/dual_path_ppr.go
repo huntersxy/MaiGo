@@ -186,6 +186,7 @@ func (r *DualPathRetriever) loadPPRCache(key pprCacheKey) (map[string]float64, b
 		return cached.Scores, true
 	}
 	delete(r.pprCache, key)
+	r.pprCacheBytes -= cached.Weight
 	return nil, false
 }
 
@@ -193,7 +194,19 @@ func (r *DualPathRetriever) loadPPRCache(key pprCacheKey) (map[string]float64, b
 func (r *DualPathRetriever) storePPRCacheEntry(key pprCacheKey, scores map[string]float64) {
 	r.pprCacheMu.Lock()
 	defer r.pprCacheMu.Unlock()
-	if len(r.pprCache) >= r.pprCacheMaxEntries {
+	copied := make(map[string]float64, len(scores))
+	for name, score := range scores {
+		copied[name] = score
+	}
+	weight := pprCacheEntryWeight(key, copied)
+	if weight > r.pprCacheMaxBytes {
+		return
+	}
+	if existing, ok := r.pprCache[key]; ok {
+		delete(r.pprCache, key)
+		r.pprCacheBytes -= existing.Weight
+	}
+	for len(r.pprCache) >= r.pprCacheMaxEntries || r.pprCacheBytes+weight > r.pprCacheMaxBytes {
 		var oldestKey pprCacheKey
 		oldestTime := time.Time{}
 		first := true
@@ -205,17 +218,24 @@ func (r *DualPathRetriever) storePPRCacheEntry(key pprCacheKey, scores map[strin
 			}
 		}
 		if !first {
+			r.pprCacheBytes -= r.pprCache[oldestKey].Weight
 			delete(r.pprCache, oldestKey)
 		}
-	}
-	copied := make(map[string]float64, len(scores))
-	for name, score := range scores {
-		copied[name] = score
 	}
 	r.pprCache[key] = pprCacheEntry{
 		ExpiresAt: time.Now().Add(time.Duration(r.pprCacheTTLSeconds * float64(time.Second))),
 		Scores:    copied,
+		Weight:    weight,
 	}
+	r.pprCacheBytes += weight
+}
+
+func pprCacheEntryWeight(key pprCacheKey, scores map[string]float64) int {
+	weight := 128 + len(key.EntityKey)
+	for name := range scores {
+		weight += len(name) + 64
+	}
+	return weight
 }
 
 // computePPRScores 对齐 _compute_ppr_scores：优先本地子图，空结果回退全局

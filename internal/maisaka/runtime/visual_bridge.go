@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	maxVisualHashCacheEntries = 1024
+	maxVisualHashCacheEntries = 256
 	maxVisualHashCacheKeyLen  = 4096
 )
 

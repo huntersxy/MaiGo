@@ -71,6 +71,10 @@ func (m *EmbeddingManager) LoadCache(cachePath string) error {
 	}
 	m.cacheMu.Lock()
 	m.embeddingCache = entries
+	m.embeddingCacheBytes = 0
+	for key, vector := range entries {
+		m.embeddingCacheBytes += embeddingManagerCacheWeight(key, vector)
+	}
 	m.cacheMu.Unlock()
 	managerLogger.Info(fmt.Sprintf("缓存已加载: %s (%d 条)", path, len(entries)))
 	return nil

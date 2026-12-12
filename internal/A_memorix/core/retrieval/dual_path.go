@@ -47,6 +47,8 @@ type DualPathRetriever struct {
 	pprCacheMu         sync.Mutex
 	pprCacheTTLSeconds float64
 	pprCacheMaxEntries int
+	pprCacheMaxBytes   int
+	pprCacheBytes      int
 
 	posteriorGateDecisionMu sync.RWMutex
 	posteriorGateDecision   map[string]any
@@ -88,7 +90,8 @@ func NewDualPathRetriever(opts DualPathRetrieverOptions) (*DualPathRetriever, er
 		segmenter:             opts.Segmenter,
 		pprCache:              map[pprCacheKey]pprCacheEntry{},
 		pprCacheTTLSeconds:    300.0,
-		pprCacheMaxEntries:    256,
+		pprCacheMaxEntries:    32,
+		pprCacheMaxBytes:      512 << 10,
 		relationIntentPattern: regexp.MustCompile("(?i)(什么关系|有哪些关系|和.+关系|关联|关系网|subject|predicate|object|relation|related|between.+and)"),
 	}
 	if retriever.paragraphVectorStore == nil {
@@ -604,4 +607,5 @@ type pprCacheKey struct {
 type pprCacheEntry struct {
 	ExpiresAt time.Time
 	Scores    map[string]float64
+	Weight    int
 }

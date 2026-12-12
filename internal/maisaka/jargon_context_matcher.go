@@ -23,7 +23,10 @@ const (
 
 	jargonACThreshold              = 8
 	jargonAutomatonCacheTTL        = 5 * time.Minute
-	maxJargonAutomatonCacheEntries = 32
+	maxJargonAutomatonCacheEntries = 2
+	maxJargonAutomatonCacheBytes   = 256 << 10
+	maxHighFrequencyTermCacheItems = 64
+	maxHighFrequencyTermCacheBytes = 256 << 10
 )
 
 // JargonCandidate 一条候选黑话，对齐 Python _JargonCandidate
@@ -75,11 +78,13 @@ type HighFrequencyTermCache struct {
 	ttl     time.Duration
 	mu      sync.Mutex
 	entries map[string]termCacheEntry
+	bytes   int
 }
 
 type termCacheEntry struct {
 	cachedAt time.Time
 	terms    map[string]HighFrequencyTerm
+	weight   int
 }
 
 // NewHighFrequencyTermCache 创建默认 TTL 的高频词缓存
@@ -100,6 +105,10 @@ func (c *HighFrequencyTermCache) Get(sessionID string) (map[string]HighFrequency
 	defer c.mu.Unlock()
 	entry, ok := c.entries[sessionID]
 	if !ok || now.Sub(entry.cachedAt) >= c.ttl {
+		if ok {
+			delete(c.entries, sessionID)
+			c.bytes -= entry.weight
+		}
 		return nil, false
 	}
 	return entry.terms, true
@@ -116,9 +125,49 @@ func (c *HighFrequencyTermCache) Put(sessionID string, terms map[string]HighFreq
 	for key, entry := range c.entries {
 		if now.Sub(entry.cachedAt) >= c.ttl {
 			delete(c.entries, key)
+			c.bytes -= entry.weight
 		}
 	}
-	c.entries[sessionID] = termCacheEntry{cachedAt: now, terms: terms}
+	weight := highFrequencyTermCacheWeight(sessionID, terms)
+	if weight > maxHighFrequencyTermCacheBytes {
+		if existing, ok := c.entries[sessionID]; ok {
+			delete(c.entries, sessionID)
+			c.bytes -= existing.weight
+		}
+		return
+	}
+	if existing, exists := c.entries[sessionID]; exists {
+		c.bytes -= existing.weight
+		delete(c.entries, sessionID)
+	}
+	for len(c.entries) >= maxHighFrequencyTermCacheItems || c.bytes+weight > maxHighFrequencyTermCacheBytes {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for key, entry := range c.entries {
+			if first || entry.cachedAt.Before(oldestAt) {
+				oldestKey = key
+				oldestAt = entry.cachedAt
+				first = false
+			}
+		}
+		if !first {
+			c.bytes -= c.entries[oldestKey].weight
+			delete(c.entries, oldestKey)
+		} else {
+			return
+		}
+	}
+	c.entries[sessionID] = termCacheEntry{cachedAt: now, terms: terms, weight: weight}
+	c.bytes += weight
+}
+
+func highFrequencyTermCacheWeight(sessionID string, terms map[string]HighFrequencyTerm) int {
+	weight := len(sessionID) + 128
+	for key, term := range terms {
+		weight += len(key) + len(term.Term) + 64
+	}
+	return weight
 }
 
 // JargonMatcher 基于当前上下文做黑话机械匹配
@@ -129,6 +178,7 @@ type JargonMatcher struct {
 
 	acMu    sync.Mutex
 	acCache map[jargonAutomatonCacheKey]*jargonAutomatonCacheEntry
+	acBytes int
 }
 
 // NewJargonMatcher 创建黑话匹配器
@@ -312,6 +362,7 @@ type jargonAutomatonCacheEntry struct {
 	ac         *jargonACAutomaton
 	cachedAt   time.Time
 	lastUsedAt time.Time
+	weight     int
 }
 
 func jargonAutomatonFingerprint(prepared []preparedJargonCandidate) jargonAutomatonCacheKey {
@@ -354,6 +405,7 @@ func (m *JargonMatcher) getOrBuildAutomaton(prepared []preparedJargonCandidate) 
 			m.acMu.Unlock()
 			return entry.ac
 		}
+		m.acBytes -= entry.weight
 		delete(m.acCache, key)
 	}
 	m.acMu.Unlock()
@@ -371,10 +423,19 @@ func (m *JargonMatcher) getOrBuildAutomaton(prepared []preparedJargonCandidate) 
 	}
 	for k, entry := range m.acCache {
 		if now.Sub(entry.cachedAt) >= jargonAutomatonCacheTTL {
+			m.acBytes -= entry.weight
 			delete(m.acCache, k)
 		}
 	}
-	for len(m.acCache) >= maxJargonAutomatonCacheEntries {
+	if existing, ok := m.acCache[key]; ok {
+		m.acBytes -= existing.weight
+		delete(m.acCache, key)
+	}
+	weight := jargonAutomatonCacheWeight(ac)
+	if weight > maxJargonAutomatonCacheBytes {
+		return ac
+	}
+	for len(m.acCache) >= maxJargonAutomatonCacheEntries || m.acBytes+weight > maxJargonAutomatonCacheBytes {
 		var oldestKey jargonAutomatonCacheKey
 		var oldestTime time.Time
 		first := true
@@ -385,14 +446,21 @@ func (m *JargonMatcher) getOrBuildAutomaton(prepared []preparedJargonCandidate) 
 				first = false
 			}
 		}
+		m.acBytes -= m.acCache[oldestKey].weight
 		delete(m.acCache, oldestKey)
 	}
 	m.acCache[key] = &jargonAutomatonCacheEntry{
 		ac:         ac,
 		cachedAt:   now,
 		lastUsedAt: now,
+		weight:     weight,
 	}
+	m.acBytes += weight
 	return ac
+}
+
+func jargonAutomatonCacheWeight(ac *jargonACAutomaton) int {
+	return 1024 + len(ac.states)*24 + len(ac.edgeByte) + len(ac.edgeTarget)*4
 }
 
 type jargonACState struct {

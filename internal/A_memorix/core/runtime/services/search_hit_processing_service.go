@@ -711,9 +711,9 @@ func (s *SearchHitService) paragraphScopeIdentity(paragraph map[string]any) (str
 	return "unknown", map[string]struct{}{}
 }
 
-const maxRetrievalScopeCacheEntries = 16
-const maxRetrievalScopeCacheBytes = 8 << 20
-const retrievalScopeCacheIDOverhead = 48
+const maxRetrievalScopeCacheEntries = 4
+const maxRetrievalScopeCacheBytes = 512 << 10
+const retrievalScopeCacheIDOverhead = 64
 
 type retrievalScopeCacheBucket struct {
 	mu      sync.Mutex
