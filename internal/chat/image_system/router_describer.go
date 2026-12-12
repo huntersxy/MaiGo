@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"MaiGo/internal/common/media"
 	"MaiGo/internal/llm_models"
 	"MaiGo/internal/prompt"
 
@@ -41,6 +42,18 @@ func (d *RouterDescriber) DescribeWithPromptSuffix(ctx context.Context, data []b
 		return "", fmt.Errorf("imagesystem: 渲染图片描述提示词失败: %w", err)
 	}
 	promptText += strings.TrimSpace(suffix)
+	if media.IsGIF(data) {
+		prepared, samples, firstOnly, err := media.GIFForVision(data, 512)
+		if err != nil {
+			return "", fmt.Errorf("imagesystem: 准备 GIF 画面失败: %w", err)
+		}
+		data, format = prepared, "jpeg"
+		if samples > 1 {
+			promptText += "\n这是同一段 GIF 按编号排列的抽样帧，不是多张无关图片。请根据顺序描述可见的动作和变化，不猜测未显示的细节。"
+		} else if firstOnly {
+			promptText += "\n这里只提供 GIF 的第一帧。请只描述可见画面，不猜测后续动作。"
+		}
+	}
 	_, client, err := d.Router.NewClientForTaskWithFailover(ctx, llm.TaskVLM)
 	if err != nil {
 		return "", fmt.Errorf("imagesystem: VLM 路由失败: %w", err)

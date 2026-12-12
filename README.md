@@ -52,6 +52,8 @@ MAIBOT_WEB_PORT=8080 docker compose up -d
 首次启动自动生成配置与 `MAIBOT_SECRET_KEY`，密钥保存在 data 卷的 `.secret_key`。
 模型 `api_key` 在 WebUI 填写，内置适配器在 WebUI「适配器设置」启用并配置。
 
+视觉模型可理解 GIF 动图：Go 后端把按时间抽取的最多四帧拼成一张编号分镜，复用现有 VLM 或支持看图的回复模型，无需配置视频模型。超出动画解码预算时只看首帧；超出画布预算则不解码。这个后端扩展不需要修改上游 WebUI。
+
 ### 非 Docker
 
 从源码构建的 Linux 环境需 cgo 与 `libwebp`。装好 `maibot-dashboard==1.10.9` 后把 `MAIBOT_DASHBOARD_DIR` 指向其 `dist`。

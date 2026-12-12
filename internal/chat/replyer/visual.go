@@ -40,7 +40,6 @@ var supportedImageFormats = map[string]bool{
 	"jpeg": true,
 	"png":  true,
 	"webp": true,
-	"gif":  true,
 }
 
 // imageMaxSideForQuality 对齐 IMAGE_QUALITY_MAX_SIDE
@@ -68,7 +67,7 @@ func resolveMaxImageNum(requested int) int {
 }
 
 // encodeImageForContext 对齐 _encode_image_for_context：
-// 受支持格式且不需要缩放时原样返回；否则转码首帧，透明图用 PNG，其余 JPEG quality=95
+// GIF 转为顺序分镜；其余格式按原有尺寸和透明度规则编码
 func encodeImageForContext(raw []byte, maxSide int) (RequestImage, bool) {
 	if len(raw) == 0 {
 		return RequestImage{}, false
@@ -86,7 +85,13 @@ func encodeImageForContext(raw []byte, maxSide int) (RequestImage, bool) {
 	if cached, ok := loadTranscodedImage(key); ok {
 		return cached, true
 	}
-	result, ok := transcodeDecodedImage(raw, maxSide)
+	var result RequestImage
+	var ok bool
+	if format == "gif" {
+		result, ok = encodeGIFForContext(raw, maxSide)
+	} else {
+		result, ok = transcodeDecodedImage(raw, maxSide)
+	}
 	if !ok {
 		return RequestImage{}, false
 	}
@@ -102,11 +107,22 @@ func encodeImageForContextDirect(raw []byte, maxSide int) (RequestImage, bool) {
 	if err != nil {
 		return RequestImage{}, false
 	}
+	if format == "gif" {
+		return encodeGIFForContext(raw, maxSide)
+	}
 	normalized := normalizeImageFormat(format)
 	if supportedImageFormats[normalized] && (maxSide <= 0 || (config.Width <= maxSide && config.Height <= maxSide)) {
 		return RequestImage{Format: normalized, Base64: base64.StdEncoding.EncodeToString(raw)}, true
 	}
 	return transcodeDecodedImage(raw, maxSide)
+}
+
+func encodeGIFForContext(raw []byte, maxSide int) (RequestImage, bool) {
+	data, _, _, err := media.GIFForVision(raw, maxSide)
+	if err != nil {
+		return RequestImage{}, false
+	}
+	return RequestImage{Format: "jpeg", Base64: base64.StdEncoding.EncodeToString(data)}, true
 }
 
 func transcodeDecodedImage(raw []byte, maxSide int) (RequestImage, bool) {
