@@ -118,10 +118,13 @@ type PersistentExpressionVectorStore struct {
 	persistedUpdatedAt   string
 	persistedVectorsFile string
 	persistedArrayShapes map[string][2]int
-	mem                  *InMemoryExpressionVectorStore
-	path                 string
-	generatedAt          string
-	mu                   sync.Mutex
+	// Exact arrays from the last local NPZ commit, not re-normalized loaded rows.
+	persistedArrays     map[string]expressionVectorArray
+	persistedArraysFile os.FileInfo
+	mem                 *InMemoryExpressionVectorStore
+	path                string
+	generatedAt         string
+	mu                  sync.Mutex
 	// vectorViews keeps the current mapped rows valid during a query.
 	vectorViews        sync.RWMutex
 	activeMarker       string
