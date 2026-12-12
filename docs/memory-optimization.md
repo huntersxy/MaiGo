@@ -114,6 +114,14 @@ done < "$maigo_cgroup/cgroup.procs"
 
 报告基于源码、离线实验和线上后台只读状态。两档内存目标均待生产数据回放和 cgroup 验收。
 
+## 生产软水位采样（2026-12-12）
+
+以整个 `maigo.service` cgroup 为口径。线上 `acc89b3` 无软水位样本约为 404 MiB（`anon` 177 MiB、`file` 223 MiB、`kernel` 4.5 MiB），该服务周期峰值约 508 MiB；当时 swap 和 OOM 均为 0。只读文件驻留采样显示 `MaiBot.db` 约 145 MiB、`emoji_semantic_index.sqlite3` 约 25 MiB 在缓存中。Go Worker 的 `HeapAlloc` 约 60–80 MiB；不应把它当成服务总量。
+
+已将 systemd `MemoryHigh=300M` 持久应用于生产并写入服务模板；`MemoryMax` 仍未设置硬上限。设定后 `memory.current` 先降至约 220 MiB，五分钟样本约 224–237 MiB，短期读数文件页约 49–52 MiB、匿名页约 171–181 MiB。期间通过 WebUI 处理了 5 条入站和 4 条出站消息；health 正常、进程未重启、OOM、`memory.events high` 和 memory PSI 等待均为 0。swap 读数先升至约 6.5 MiB，随后约 2.4–2.6 MiB。软水位促使 Linux 回收文件缓存（必要时也会回收匿名页），不是硬上限；缓存变冷可能增加数据库重读延迟。
+
+该短样本不能代表高并发消息、向量重建或完整 24 小时峰值，也不足以判断延迟影响。继续在同版本、同数据和可比流量下复核 `memory.current`、swap、OOM、memory PSI、回复延迟、SQLite 查询延迟和文件页回暖情况；繁忙时 `memory.current` 仍可能高于软水位。
+
 ## #21 后续验证（2026-12-03）
 
 本轮预算为整个 `maigo.service` 的 cgroup v2 `memory.current` ≤ 500 MiB。对照提交为 `3431db1`。02:17 CST 只读复采时，线上同一提交已运行约 2 小时 4 分，服务为 638.0 MiB，匿名页 535.0 MiB、文件页 95.7 MiB、内核 7.1 MiB。服务峰值为 889.1 MiB，当前及峰值 swap 与 `oom`、`oom_kill` 均为 0。Worker 的匿名 RSS 为 464.6 MiB，累计 `write_bytes` 为 2.62 GiB。主库与记忆元数据库分别为 183.1 和 60.0 MiB。 [#21 线上对照](https://github.com/huntersxy/MaiGo/issues/21)
