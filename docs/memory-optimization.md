@@ -134,6 +134,16 @@ done < "$maigo_cgroup/cgroup.procs"
 
 这些缓存只影响重复计算，不改变检索结果、权限集合或图片内容；大范围、低复用查询和重复 embedding 可能增加 SQLite 读取、图片转换或供应商请求。若手动开启 embedding 缓存，较小容量会增加 API 调用；供应商模型变化或不确定性也可能让重新计算值与旧缓存不同。缓存上限是估算护栏，不等于精确 Go 堆测量；未跑本地编译或 AI 单元测试，也未推送，不能声称该改动已通过构建或生产行为验收。
 
+## Worker 匿名内存优化（2026-12-12）
+
+22:19 CST 线上 `5a85501` 样本：`maigo.service` 的 `memory.current` 约 197.5 MiB，其中 `anon` 173.8 MiB、`file` 20.4 MiB、`kernel` 3.1 MiB，swap 为 0。Worker PSS 约 193.9 MiB，其中匿名 PSS 约 131.3 MiB；同一时段 Worker 诊断显示 `HeapAlloc` 约 64.7 MiB、`HeapIdle` 约 167.9 MiB、`HeapSys` 约 246.6 MiB、RSS 约 205.1 MiB。`HeapIdle` 是 Go 运行时保留的空闲堆，不等于驻留匿名页；因此不能把两者直接相减后声称是 SQLite 或其它分配器的确切用量。生产未启用 pprof，当前仍无法精确划分 Worker 的 Go 活对象与原生 SQLite/其它匿名分配。
+
+把空闲回收从 10 分钟改为 1 分钟，并把触发门槛从 32 MiB 降至 8 MiB；当无入站任务且 Go 有足够空闲、未归还堆页时更早调用 `debug.FreeOSMemory()`。同时把 `HeapReleased` 写入现有内存诊断，使后续采样能分辨 Go 空闲堆中有多少已归还操作系统。代价是空闲后第一批工作可能需要重新分配页；预期收益仅针对 Go 可归还页，不会直接释放 SQLite 原生缓存或 Python bridge 内存。
+
+Worker 的共享 Go 配额另由 128/60 调至 `GOMEMLIMIT=112MiB`、`GOGC=40`，而 Host 仍由代码单独限制为 40 MiB / GOGC 50，go_native 插件仍保持 24 MiB / GOGC 50。更紧的 Worker GC 目标可降低堆增长空间，但会增加 GC 工作；预期只换取十几 MiB 级的瞬态匿名页空间，需以发布后的 live traffic 核验 CPU 与响应时延。
+
+同一时段 `file` 已约 20 MiB，远低于 300 MiB `MemoryHigh`；Linux 已主动回收了大部分文件缓存。继续压低该数值只会让 SQLite 数据库页更冷、增加磁盘读取，不会减少应用持有的匿名内存。本次不调整 SQLite 页缓存或 systemd 水位。待该代码上线后，用相同 Bot 的 `HeapReleased`、Worker `Pss_Anon`、cgroup `anon/file`、swap、GC 次数与响应时延对照，现阶段没有预先宣称节省量。
+
 ## #21 后续验证（2026-12-03）
 
 本轮预算为整个 `maigo.service` 的 cgroup v2 `memory.current` ≤ 500 MiB。对照提交为 `3431db1`。02:17 CST 只读复采时，线上同一提交已运行约 2 小时 4 分，服务为 638.0 MiB，匿名页 535.0 MiB、文件页 95.7 MiB、内核 7.1 MiB。服务峰值为 889.1 MiB，当前及峰值 swap 与 `oom`、`oom_kill` 均为 0。Worker 的匿名 RSS 为 464.6 MiB，累计 `write_bytes` 为 2.62 GiB。主库与记忆元数据库分别为 183.1 和 60.0 MiB。 [#21 线上对照](https://github.com/huntersxy/MaiGo/issues/21)

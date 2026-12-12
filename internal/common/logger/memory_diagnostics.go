@@ -179,17 +179,18 @@ func processMemorySnapshot() map[string]any {
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
 	out := map[string]any{
-		"heap_alloc_bytes":  stats.HeapAlloc,
-		"heap_sys_bytes":    stats.HeapSys,
-		"heap_inuse_bytes":  stats.HeapInuse,
-		"heap_idle_bytes":   stats.HeapIdle,
-		"stack_inuse_bytes": stats.StackInuse,
-		"sys_bytes":         stats.Sys,
-		"total_alloc_bytes": stats.TotalAlloc,
-		"num_gc":            stats.NumGC,
-		"gc_pause_total_ns": stats.PauseTotalNs,
-		"goroutines":        runtime.NumGoroutine(),
-		"process_threads":   runtime.GOMAXPROCS(0),
+		"heap_alloc_bytes":    stats.HeapAlloc,
+		"heap_sys_bytes":      stats.HeapSys,
+		"heap_inuse_bytes":    stats.HeapInuse,
+		"heap_idle_bytes":     stats.HeapIdle,
+		"heap_released_bytes": stats.HeapReleased,
+		"stack_inuse_bytes":   stats.StackInuse,
+		"sys_bytes":           stats.Sys,
+		"total_alloc_bytes":   stats.TotalAlloc,
+		"num_gc":              stats.NumGC,
+		"gc_pause_total_ns":   stats.PauseTotalNs,
+		"goroutines":          runtime.NumGoroutine(),
+		"process_threads":     runtime.GOMAXPROCS(0),
 	}
 	for key, value := range processStatusMemory() {
 		out[key] = value
