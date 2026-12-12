@@ -132,7 +132,7 @@ done < "$maigo_cgroup/cgroup.procs"
 - 图片派生缓存：表情 8 MiB、上下文转码 4 MiB、模型图片归一化 2 MiB；视觉哈希缓存降至 256 项。
 - 黑话高频词缓存限制为 64 个会话/估算 256 KiB 并保留 60 秒 TTL；自动机最多保留 2 项、估算 256 KiB，超预算自动机只在当前匹配调用中使用。
 
-这些缓存只影响重复计算，不改变检索结果、权限集合或图片内容；大范围、低复用查询和重复 embedding 可能增加 SQLite 读取、图片转换或供应商请求。若手动开启 embedding 缓存，较小容量会增加 API 调用；供应商模型变化或不确定性也可能让重新计算值与旧缓存不同。缓存上限是估算护栏，不等于精确 Go 堆测量；未跑本地编译或 AI 单元测试，也未推送，不能声称该改动已通过构建或生产行为验收。
+这些缓存只影响重复计算，不改变检索结果、权限集合或图片内容；大范围、低复用查询和重复 embedding 可能增加 SQLite 读取、图片转换或供应商请求。若手动开启 embedding 缓存，较小容量会增加 API 调用；供应商模型变化或不确定性也可能让重新计算值与旧缓存不同。缓存上限是估算护栏，不等于精确 Go 堆测量。GitHub Release 静态构建通过并已随 `630f20f` 部署；项目不接受 AI 编写的单元测试，因此本轮未新增或运行单元测试。
 
 ## Worker 匿名内存优化（2026-12-12）
 
@@ -142,7 +142,9 @@ done < "$maigo_cgroup/cgroup.procs"
 
 Worker 的共享 Go 配额另由 128/60 调至 `GOMEMLIMIT=112MiB`、`GOGC=40`，而 Host 仍由代码单独限制为 40 MiB / GOGC 50，go_native 插件仍保持 24 MiB / GOGC 50。更紧的 Worker GC 目标可降低堆增长空间，但会增加 GC 工作；预期只换取十几 MiB 级的瞬态匿名页空间，需以发布后的 live traffic 核验 CPU 与响应时延。
 
-同一时段 `file` 已约 20 MiB，远低于 300 MiB `MemoryHigh`；Linux 已主动回收了大部分文件缓存。继续压低该数值只会让 SQLite 数据库页更冷、增加磁盘读取，不会减少应用持有的匿名内存。本次不调整 SQLite 页缓存或 systemd 水位。待该代码上线后，用相同 Bot 的 `HeapReleased`、Worker `Pss_Anon`、cgroup `anon/file`、swap、GC 次数与响应时延对照，现阶段没有预先宣称节省量。
+`630f20f` 已于 22:56 CST 部署。约 5 分钟后的短样本为：cgroup `memory.current` 约 220.8 MiB，`anon` 165.7 MiB、`file` 51.9 MiB、`kernel` 2.9 MiB、swap 0；Worker PSS 约 189.1 MiB，其中 `Pss_Anon` 114.0 MiB。同期 Worker Go `HeapSys` 约 138.6 MiB、`HeapAlloc` 61.3 MiB、`HeapIdle` 66.0 MiB、`HeapReleased` 51.9 MiB，累计 GC 暂停约 30.5 ms。相较 22:19 的旧版样本，Worker 匿名 PSS 低约 17 MiB、Go `HeapSys` 低约 108 MiB；但不是匹配负载的 A/B，且文件页从 20.4 增至 51.9 MiB，说明缓存正在回暖，不能把整套 cgroup 总量变化完全归因于 GC。此时自然流量计数为 41 条入站、2 条出站，不能代表完整聊天或高峰负载。
+
+部署后服务健康、Worker 就绪、`NRestarts=0`、swap/OOM 为 0，memory PSI 等待为 0；`memory.events high` 计数在短样本中为 554。暂不继续压低文件页或 SQLite 缓存。该短时样本不是 24 小时验收，仍需在同版本和可比负载下观察 Worker `HeapReleased`、GC CPU/暂停、回复时延、文件页回暖及 `memory.current`。
 
 ## #21 后续验证（2026-12-03）
 
