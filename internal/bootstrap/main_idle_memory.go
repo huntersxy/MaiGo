@@ -13,7 +13,7 @@ func startIdleMemoryRelease(startup *startupLifecycle, pipeline *chatRuntimePipe
 		cancel()
 		return nil
 	})
-	const idlePeriod = 10 * time.Minute
+	const idlePeriod = time.Minute
 	go func() {
 		ticker := time.NewTicker(idlePeriod)
 		defer ticker.Stop()
@@ -28,7 +28,7 @@ func startIdleMemoryRelease(startup *startupLifecycle, pipeline *chatRuntimePipe
 				}
 				var stats runtime.MemStats
 				runtime.ReadMemStats(&stats)
-				if stats.HeapIdle-stats.HeapReleased >= 32<<20 &&
+				if stats.HeapIdle-stats.HeapReleased >= 8<<20 &&
 					pipeline.lastInbound.Load() == lastInbound && pipeline.activeInbound.Load() == 0 {
 					debug.FreeOSMemory()
 				}
