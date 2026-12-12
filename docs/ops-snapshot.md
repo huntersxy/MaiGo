@@ -21,5 +21,6 @@ Authorization: Bearer <只读凭证>
 - `failure_reasons` 将 `failures` 按固定类别互斥计数：限流（429）、鉴权或拒绝（401/403）、付款（402）、请求参数（400）、找不到（404）、请求过大（413）、上游 5xx、其他 HTTP、超时、中断、消费方提前关闭、网络、空响应、解析和其他。每次失败只落一类；看到 401/403 不能据此断定具体的账号或计费故障。它只分类包装器观察到的失败，不含尚未发起调用的路由错误。
 - `workers[].recent_failures` 给出每个 Worker 最近 12 次失败（新记录在前）。每条含时间、耗时、任务、供应商、模型、可用的本地和上游请求 ID、HTTP 状态和原始报错文本；HTTP 错误优先用客户端保留的上游错误正文。单条报错最多 2048 字节，额外截断由 `error_truncated` 标记，配置的 API key 出现时替换为 `[REDACTED]`。上游错误可能回显请求内容，不要公开分享快照。已禁用请求快照的调用（例如私密屏幕输入）只参与计数，不进入详情。详情仅在内存保留、重启清空。
 - `usage_samples`、`cache_reported_samples` 给出对应数据的覆盖数。用量与 `estimated_cost` 按现有 MaiGo 用量链路与配置定价累计；估算金额不是供应商账单，未上报的缓存命中不会凭空补齐。
-- `cgroup_v2_memory` 仅在当前进程的非根 cgroup v2 内存文件可用时提供。它是当前 cgroup（可能含多个进程）的内存总量，不是 Go 堆；峰值可跨同一 cgroup 内的进程重启。
+- `cgroup_v2_memory` 仅在当前进程的非根 cgroup v2 内存文件可用时提供。它是当前 cgroup（可能含多个进程）的内存总量，不是 Go 堆；峰值可跨同一 cgroup 内的进程重启。 可用时也返回匿名页（`anon_bytes`）、文件页（`file_bytes`，其中 `inactive_file_bytes` 是非活跃文件页）、内核内存（`kernel_bytes`）、当前 swap 和 OOM 累计计数。这些字段是独立读取的，不保证相加等于当前总量。
+- `workers[].process_write_bytes` 是 Linux Worker 自启动以来归到该进程的写盘字节数（`/proc/self/io` 的 `write_bytes`），不是整套服务写盘量或数据库文件增量。只比较同一 Worker 启动周期内的差值。资源字段不可读或不受支持时省略，实际为零时保留。
 - 若 `missing_workers` 不为零、Worker 被替换、版本或启动时间有变，不要直接将两份多 Worker 汇总相减。需要历史时，由调用方保存快照；该接口不新增存储和后台采集。
