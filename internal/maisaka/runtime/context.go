@@ -312,6 +312,7 @@ func (a *Agent) buildConversationToolContext(ctx context.Context, kind string, t
 			return a.beginConversationWaitCounted(kind, targetID, seconds)
 		},
 		PlannerMessageSteering: a.plannerMessageSteeringEnabled(),
+		InjectSearchedTools:    a.injectSearchedTools(),
 		LLMRouter:              a.llmRouterSnapshot(),
 		SubagentRunner: func(runCtx context.Context, task string, granted []string, maxRounds int) (string, map[string]int, error) {
 			return a.runMaisakaSubagent(runCtx, kind, targetID, task, granted, maxRounds)

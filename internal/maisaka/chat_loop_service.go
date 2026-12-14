@@ -62,13 +62,14 @@ var PassivePlannerFinalUserReminders = map[string]string{
 
 // ChatRequest 一次模型请求
 type ChatRequest struct {
-	RequestKind   string
-	PrivateScreen bool
-	ModelTaskName string
-	SystemPrompt  string
-	Items         []ContextItem
-	Tools         []ToolSpec
-	Temperature   *float32
+	ForbidToolCalls bool
+	RequestKind     string
+	PrivateScreen   bool
+	ModelTaskName   string
+	SystemPrompt    string
+	Items           []ContextItem
+	Tools           []ToolSpec
+	Temperature     *float32
 	// ResponseFormat 结构化输出格式，nil/空字符串表示自然文本
 	ResponseFormat any
 	// InterruptFlag 可打断标记，关闭表示请求被打断

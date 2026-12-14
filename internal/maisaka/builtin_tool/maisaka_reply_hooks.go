@@ -101,6 +101,9 @@ func replyToolArgs(input *ReplyInput) map[string]any {
 	if value := strings.TrimSpace(input.ChatAnlyze); value != "" {
 		args["chat_anlyze"] = value
 	}
+	if value := strings.TrimSpace(input.ReplyIntent); value != "" {
+		args["reply_intent"] = value
+	}
 	if value := strings.TrimSpace(input.ReplyStyle); value != "" {
 		args["reply_style"] = value
 	}

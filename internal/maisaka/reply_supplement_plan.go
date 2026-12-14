@@ -296,6 +296,8 @@ func BuildReplySupplementInstruction(promptTemplate, guidance string, resources 
 	return strings.ReplaceAll(replaced, "{schema}", schemaJSON), nil
 }
 
+var errSupplementToolCall = errors.New("回复补充器不得调用工具")
+
 // GenerateReplySupplement 保留 Planner 的模型、工具及消息前缀，只在末尾追加编排任务
 // 首次失败时带错误重生成一次，再失败由回复链路跳过补充
 func GenerateReplySupplement(
@@ -315,6 +317,10 @@ func GenerateReplySupplement(
 		return supplement, nil
 	}
 	zap.L().Warn("回复补充器生成失败，将重生成一次", zap.String("session_id", sessionID), zap.Error(err))
+	if errors.Is(err, errSupplementToolCall) {
+		snapshot.Tools = nil
+		snapshot.ToolNames = nil
+	}
 	return generateReplySupplementOnce(
 		generator, promptSource, snapshot, guidance, sessionID, isGroup, history, options,
 		fmt.Sprintf("%T: %v", err, err),
@@ -370,7 +376,7 @@ func generateReplySupplementOnce(
 	metadata["prompt_cache_hit_tokens"] = result.Usage.CacheHitTokens
 	metadata["prompt_cache_miss_tokens"] = result.Usage.CacheMissTokens
 	if len(result.ToolCalls) > 0 || len(result.NativeToolCalls) > 0 {
-		return ReplySupplement{}, errors.New("回复补充器不得调用工具")
+		return ReplySupplement{}, errSupplementToolCall
 	}
 	plan, err := ParseReplySupplementPlan(result.Raw)
 	if err != nil {

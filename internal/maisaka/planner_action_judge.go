@@ -163,6 +163,13 @@ func (s *ChatLoopService) CompleteMissingPlannerAction(
 		return nil, fmt.Errorf("Planner 动作判断器返回了不可用的会话：%q", target)
 	}
 	arguments = tooling.FilterToolArguments(arguments, spec.Parameters)
+	if action == "reply" {
+		if intent, _ := arguments["reply_intent"].(string); strings.TrimSpace(intent) == "" {
+			if fallback := strings.TrimSpace(response.Content); fallback != "" {
+				arguments["reply_intent"] = fallback
+			}
+		}
+	}
 	if err := validatePlannerActionArguments(arguments, spec.Parameters); err != nil {
 		return nil, fmt.Errorf("Planner 动作判断器的 %s 参数不符合工具声明: %w", action, err)
 	}

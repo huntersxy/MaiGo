@@ -129,14 +129,15 @@ type FocusEmitter interface {
 
 // GroupOptions 共享组装配参数
 type GroupOptions struct {
-	LoadAllTools     func() bool
-	Planner          PlannerStep
-	Summary          SummaryBuilder
-	Emitter          FocusEmitter
-	MaxContextSize   func() int
-	UseTokenLimit    func() bool
-	MaxContextTokens func() int
-	StoreRoot        string
+	LoadAllTools        func() bool
+	InjectSearchedTools func() bool
+	Planner             PlannerStep
+	Summary             SummaryBuilder
+	Emitter             FocusEmitter
+	MaxContextSize      func() int
+	UseTokenLimit       func() bool
+	MaxContextTokens    func() int
+	StoreRoot           string
 	// Prompts 提示词来源，用于连续等待提醒
 	Prompts maisaka.PromptSource
 }

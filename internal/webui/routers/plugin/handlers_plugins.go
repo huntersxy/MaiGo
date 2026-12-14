@@ -578,7 +578,16 @@ func (d Deps) handlePluginInstallZip(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSON(w, http.StatusBadRequest, map[string]any{"detail": "ZIP 解压失败：上传文件不可随机读取"})
 		return
 	}
-	result, err := service.InstallZipArchive(r.Context(), readerAt, size)
+	overwrite := false
+	switch strings.ToLower(r.PostFormValue("overwrite")) {
+	case "1", "true", "t", "yes", "y", "on":
+		overwrite = true
+	case "", "0", "false", "f", "no", "n", "off":
+	default:
+		httputil.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": "overwrite 必须为布尔值"})
+		return
+	}
+	result, err := service.InstallZipArchive(r.Context(), readerAt, size, overwrite)
 	if err != nil {
 		writeMarketFailure(w, err, "ZIP 解压失败：")
 		return

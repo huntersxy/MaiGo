@@ -19,6 +19,11 @@ func (a *Agent) maisakaLoadAllTools() bool {
 	return bot != nil && bot.Capabilities.LoadAllTools
 }
 
+func (a *Agent) injectSearchedTools() bool {
+	bot := a.instanceBotConfig()
+	return bot != nil && bot.Capabilities.ToolSearchInjectTopLevel
+}
+
 // instanceBotConfig 返回当前 MaiBot 实例 bot 配置；无 InstanceHolder 时为 nil
 func (a *Agent) instanceBotConfig() *maibotcfg.BotConfigFile {
 	if a == nil {

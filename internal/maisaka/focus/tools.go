@@ -254,9 +254,17 @@ func (r *FocusToolRouter) Definitions() []map[string]any {
 	sort.Strings(names)
 	definitions := make([]map[string]any, 0, len(names))
 	loadAll := r.group.opts.LoadAllTools != nil && r.group.opts.LoadAllTools()
+	discovered := make(map[string]bool)
+	if !loadAll && r.group.opts.InjectSearchedTools != nil && r.group.opts.InjectSearchedTools() {
+		for _, member := range r.group.Members() {
+			for name := range member.DiscoveredToolNames() {
+				discovered[name] = true
+			}
+		}
+	}
 	for _, name := range names {
 		route := r.routes[name]
-		if loadAll || r.IsDefaultVisible(route.Spec) {
+		if loadAll || r.IsDefaultVisible(route.Spec) || discovered[route.Spec.Name] {
 			definitions = append(definitions, route.Spec.ToLLMDefinition())
 		}
 	}

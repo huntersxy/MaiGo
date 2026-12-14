@@ -188,7 +188,15 @@ func (b *PromptBuilder) buildReplyTemplateContext(history []ChatMessage, req Rep
 		}
 	}
 	intent, _ := req.ReplyToolArgs["expression_intent"].(map[string]any)
-	combinedReference := joinBlocks("\n\n", analysis, expressionIntentGuidance(b.Config.PromptLocale, intent))
+	intentBlock := ""
+	if requestedIntent := strings.TrimSpace(stringValue(req.ReplyToolArgs["reply_intent"])); requestedIntent != "" {
+		var err error
+		intentBlock, err = b.LoadPrompt("reply_intent_guidance", map[string]string{"reply_intent": requestedIntent})
+		if err != nil {
+			return nil, err
+		}
+	}
+	combinedReference := joinBlocks("\n\n", analysis, strings.TrimSpace(intentBlock), expressionIntentGuidance(b.Config.PromptLocale, intent))
 	replyStyle := b.SelectTemporaryReplyStyle()
 	if strings.TrimSpace(replyStyle) == "" {
 		replyStyle = b.SelectReplyStyle()

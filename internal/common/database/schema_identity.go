@@ -48,7 +48,19 @@ func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 			if db.Migrator().HasColumn("mai_messages", "received_at") {
 				indexes = append(indexes,
 					"CREATE INDEX IF NOT EXISTS idx_mai_messages_norm_recv_ts ON mai_messages(replace(substr(COALESCE(received_at, timestamp, ''), 1, 19), 'T', ' '))",
+					"CREATE INDEX IF NOT EXISTS idx_mai_messages_reply_to ON mai_messages(reply_to) WHERE reply_to IS NOT NULL",
+					"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_received_at ON mai_messages(session_id, received_at) WHERE received_at IS NOT NULL",
 				)
+			}
+			// 旧库的 (session_id, timestamp DESC) 不会被 IF NOT EXISTS 覆盖，含 DESC 时才删掉重建
+			var sessionTimeSQL string
+			if err := db.Raw("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type='index' AND name='idx_mai_messages_session_time'").Scan(&sessionTimeSQL).Error; err != nil {
+				return fmt.Errorf("读取 mai_messages 会话时间索引失败: %w", err)
+			}
+			if strings.Contains(strings.ToUpper(sessionTimeSQL), "DESC") {
+				if err := db.Exec("DROP INDEX idx_mai_messages_session_time").Error; err != nil {
+					return fmt.Errorf("重建 mai_messages 会话时间索引失败: %w", err)
+				}
 			}
 		}
 		for _, statement := range indexes {
@@ -65,6 +77,31 @@ func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 	if db.Migrator().HasTable("images") {
 		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_images_emoji_rank ON images(image_type, is_registered, is_banned, query_count DESC, last_used_time DESC, id DESC)").Error; err != nil {
 			return fmt.Errorf("补齐 images 索引失败: %w", err)
+		}
+	}
+	if isSQLite && db.Migrator().HasTable("expressions") {
+		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_expressions_session_style ON expressions(session_id, style)").Error; err != nil {
+			return fmt.Errorf("补齐 expressions 索引失败: %w", err)
+		}
+	}
+	if isSQLite && db.Migrator().HasTable("tool_records") {
+		for _, statement := range []string{
+			"CREATE INDEX IF NOT EXISTS idx_tool_records_tool_name_timestamp ON tool_records(tool_name, timestamp)",
+			"CREATE INDEX IF NOT EXISTS idx_tool_records_session_timestamp ON tool_records(session_id, timestamp)",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("补齐 tool_records 索引失败: %w", err)
+			}
+		}
+	}
+	if isSQLite && db.Migrator().HasTable("jargon_learning_records") {
+		for _, statement := range []string{
+			"CREATE INDEX IF NOT EXISTS idx_jargon_learning_records_scope ON jargon_learning_records(scope_kind, scope_id)",
+			"CREATE INDEX IF NOT EXISTS idx_jargon_learning_records_session ON jargon_learning_records(session_id)",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("补齐 jargon_learning_records 索引失败: %w", err)
+			}
 		}
 	}
 	if isSQLite && db.Migrator().HasTable("llm_usage") {

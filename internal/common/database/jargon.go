@@ -46,9 +46,9 @@ type JargonSnapshotMember struct {
 func (JargonSnapshotMember) TableName() string { return "jargon_snapshot_members" }
 
 type JargonDeferredLearning struct {
-	RecordID         uint   `gorm:"column:record_id;primaryKey"`
-	SourceSessionID  string `gorm:"column:source_session_id;type:text;not null;index"`
-	NeedsDispatch    bool   `gorm:"column:needs_dispatch;not null;default:true"`
+	RecordID        uint   `gorm:"column:record_id;primaryKey"`
+	SourceSessionID string `gorm:"column:source_session_id;type:text;not null;index"`
+	NeedsDispatch   bool   `gorm:"column:needs_dispatch;not null;default:true"`
 }
 
 func (JargonDeferredLearning) TableName() string { return "jargon_deferred_learning" }

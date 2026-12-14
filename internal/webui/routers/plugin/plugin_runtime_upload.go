@@ -1,11 +1,11 @@
 package plugin
 
 import (
+	"MaiGo/internal/webui/httputil"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"MaiGo/internal/webui/httputil"
 	"net/http"
 	"strconv"
 	"strings"

@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+func databaseCapabilityResult(value any, err error) (any, error) {
+	if err != nil {
+		return map[string]any{"success": false, "error": err.Error()}, nil
+	}
+	return value, nil
+}
+
 func makeDatabaseQueryHandler(port PluginDatabasePort) CapabilityHandler {
 	return func(ctx context.Context, pluginID, _ string, args map[string]any) (any, error) {
 		modelName := strings.TrimSpace(coalesceString(args, "model_name"))
@@ -21,28 +28,33 @@ func makeDatabaseQueryHandler(port PluginDatabasePort) CapabilityHandler {
 		}
 		switch queryType {
 		case "get":
-			return port.Get(ctx, pluginID, modelName, PluginDatabaseQuery{
+			value, err := port.Get(ctx, pluginID, modelName, PluginDatabaseQuery{
 				Filters:      payloadMap(args, "filters"),
 				Limit:        int64(coalesceFloat(args, "limit", 0)),
 				OrderBy:      databaseOrderByArg(args),
 				SingleResult: truthyPayloadValue(args["single_result"]),
 			})
+			return databaseCapabilityResult(value, err)
 		case "create":
 			data := payloadMap(args, "data")
 			if len(data) == 0 {
 				return capabilityFailure("create 需要 data"), nil
 			}
-			return port.Save(ctx, pluginID, modelName, data, "", "")
+			value, err := port.Save(ctx, pluginID, modelName, data, "", "")
+			return databaseCapabilityResult(value, err)
 		case "update":
 			data := payloadMap(args, "data")
 			if len(data) == 0 {
 				return capabilityFailure("update 需要 data"), nil
 			}
-			return port.Update(ctx, pluginID, modelName, data, payloadMap(args, "filters"))
+			value, err := port.Update(ctx, pluginID, modelName, data, payloadMap(args, "filters"))
+			return databaseCapabilityResult(value, err)
 		case "delete":
-			return port.Delete(ctx, pluginID, modelName, payloadMap(args, "filters"))
+			value, err := port.Delete(ctx, pluginID, modelName, payloadMap(args, "filters"))
+			return databaseCapabilityResult(value, err)
 		case "count":
-			return port.Count(ctx, pluginID, modelName, payloadMap(args, "filters"))
+			value, err := port.Count(ctx, pluginID, modelName, payloadMap(args, "filters"))
+			return databaseCapabilityResult(value, err)
 		default:
 			return capabilityFailure("不支持的 query_type: %s", queryType), nil
 		}
@@ -59,7 +71,8 @@ func makeDatabaseSaveHandler(port PluginDatabasePort) CapabilityHandler {
 		if port == nil {
 			return pluginPortNotWired("database.save"), nil
 		}
-		return port.Save(ctx, pluginID, modelName, data, coalesceString(args, "key_field"), coalesceString(args, "key_value"))
+		value, err := port.Save(ctx, pluginID, modelName, data, coalesceString(args, "key_field"), coalesceString(args, "key_value"))
+		return databaseCapabilityResult(value, err)
 	}
 }
 
@@ -72,12 +85,13 @@ func makeDatabaseGetHandler(port PluginDatabasePort) CapabilityHandler {
 		if port == nil {
 			return pluginPortNotWired("database.get"), nil
 		}
-		return port.Get(ctx, pluginID, modelName, PluginDatabaseQuery{
+		value, err := port.Get(ctx, pluginID, modelName, PluginDatabaseQuery{
 			Filters:      payloadMap(args, "filters"),
 			Limit:        int64(coalesceFloat(args, "limit", 0)),
 			OrderBy:      databaseOrderByArg(args),
 			SingleResult: truthyPayloadValue(args["single_result"]),
 		})
+		return databaseCapabilityResult(value, err)
 	}
 }
 
@@ -94,7 +108,8 @@ func makeDatabaseDeleteHandler(port PluginDatabasePort) CapabilityHandler {
 		if port == nil {
 			return pluginPortNotWired("database.delete"), nil
 		}
-		return port.Delete(ctx, pluginID, modelName, filters)
+		value, err := port.Delete(ctx, pluginID, modelName, filters)
+		return databaseCapabilityResult(value, err)
 	}
 }
 
@@ -130,6 +145,7 @@ func makeDatabaseCountHandler(port PluginDatabasePort) CapabilityHandler {
 		if port == nil {
 			return pluginPortNotWired("database.count"), nil
 		}
-		return port.Count(ctx, pluginID, modelName, payloadMap(args, "filters"))
+		value, err := port.Count(ctx, pluginID, modelName, payloadMap(args, "filters"))
+		return databaseCapabilityResult(value, err)
 	}
 }
