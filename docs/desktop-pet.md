@@ -1,14 +1,15 @@
 # 内置桌宠与插件 SDK
 
-Android 用户可安装独立[安卓悬浮桌宠](../pet-clients/android/README.md)，连接局域网或远端宿主，复用形象、皮肤、聊天、待办、探索页面和 WebUI 认证。需要 Android 8.0 及以上、更新的系统 WebView 和悬浮窗权限；首版不支持手机自动读屏或应用监测，服务器端同样使用 `remote` 模式。APK 构建与分发位于 `pet-clients/android/`，不改变桌面客户端的构建方式。
+Android 用户可安装独立[安卓悬浮桌宠](../pet-clients/android/README.md)，连接局域网或远端宿主，复用形象、皮肤、聊天、待办、探索页面和 WebUI 认证。需要 Android 8.0 及以上、更新的系统 WebView 和悬浮窗权限；不支持手机自动读屏或应用监测，服务器端同样使用 `remote` 模式。APK 构建与分发位于 `pet-clients/android/`，不改变桌面客户端的构建方式。
 
-桌宠无需安装 `sengokucola.desktop-pet` 插件。独立 Tauri 2 客户端提供 Windows、macOS 和 Linux 构建，可连接本机或远端 MaiBot 宿主，使用系统 WebView 和 Rust 原生能力。原有 Python 内嵌桌宠继续支持 Windows，需要 WebView2 Runtime；其依赖随 Windows 主程序安装，源码环境更新依赖可运行 `uv sync --inexact`（保留插件额外依赖）。
+桌宠由 [MaiGo 宿主](../internal/desktop_pet) 提供，无需安装独立桌宠插件。先在目标 Bot 的 WebUI 启用 `desktop_pet.enabled`，按客户端选择 `desktop_pet.mode`。
 
-在 WebUI 主程序配置的「桌宠」启用 `desktop_pet.enabled`，默认关闭。`desktop_pet.mode` 默认为 `local`，由主程序启动并回收 Python 内嵌窗口；设置为 `remote` 后等待独立 Tauri 2 客户端连接。独立客户端连接本机 MaiBot 时也使用 `remote` 模式。两种模式共用桌宠网页界面和本体业务，配置支持热重载；窗口与网络通信在主程序事件循环之外运行。
+- `remote` 供独立桌面或安卓客户端使用，连接同机宿主也选此项。
+- `local` 由宿主启动 Windows Python 窗口。检查 Python 解释器、窗口依赖、WebView2 及 [pet_window.py](../src/desktop_pet/pet_window.py) 是否可用。项目根目录解析见[启动代码](../internal/desktop_pet/process.go)，可通过 `MAIBOT_PLUGIN_PROJECT_ROOT` 指定。插件 Bridge 的 Python 环境不能证明本机窗口依赖齐全。
 
 Windows `local` 模式可用全局组合键直接打开桌宠聊天并聚焦输入框。`desktop_pet.chat_hotkey` 默认 `Ctrl+Alt+M`，留空关闭；此项不控制远端 Tauri 客户端。
 
-旧桌宠插件会被明确阻止加载并显示内置替代提示，避免同时启动两个窗口；插件源码保留。继续读写 `data/plugins/sengokucola.desktop-pet/todos.json` 和 `window.json`，已有待办和窗口位置无需复制。临时 WebView 数据改用 `temp/desktop_pet`。
+桌宠读写 `data/plugins/sengokucola.desktop-pet/todos.json` 和 `window.json`，已有待办和窗口位置无需复制。临时 WebView 数据改用 `temp/desktop_pet`。
 
 桌宠聊天继续使用 `internal / owner`，昵称由网页聊天室统一设置。麦麦给主人的回复在桌宠和网页同步展示；旧 `webui` 私聊不迁移。桌宠提交的消息保留界面来源标记，不具备受保护命令权限。主人聊天流有实际发言时会主动显示桌宠；聊天面板未展开时弹出消息气泡，不受菜单、待办或插件面板状态限制，点击气泡可查看聊天记录。
 
@@ -16,7 +17,7 @@ Windows `local` 模式可用全局组合键直接打开桌宠聊天并聚焦输�
 
 ### 服务器
 
-1. 更新 MaiBot 本体，并正常启动宿主和目标 Bot。
+1. 启动 MaiGo 宿主和目标 Bot。
 2. 在目标 Bot 的 WebUI「桌宠」设置启用桌宠，将运行模式设为 `remote`。服务器无需安装图形桌面或启动桌宠窗口。
 3. 在客户端填写宿主 WebUI 地址，点击「通过 WebUI 连接」，在打开的 WebUI 页面完成首次登录；多个机器人时再按名称选择目标。客户端通过宿主认证与 Bot 代理连接，不直接暴露 Bot 内部端口。
 4. 公网部署使用 HTTPS/WSS。已有反向代理需要支持 WebSocket Upgrade，并允许长连接；客户端提供心跳和自动重连。宿主也可使用已有的 TLS 配置直接提供 HTTPS/WSS。
@@ -25,9 +26,9 @@ Windows `local` 模式可用全局组合键直接打开桌宠聊天并聚焦输�
 
 ### 启动 Tauri 2 客户端
 
-使用对应系统的分发包时，无需安装 Python、Node.js、Rust 或完整 MaiBot。Windows 使用 WebView2 Runtime，安装器在缺少时在线安装；macOS 使用系统 WKWebView，Linux 使用 WebKitGTK 4.1 及相应桌面运行库。启动后填写宿主地址，在 WebUI 页面中登录；只有多个机器人时才需要选择目标。
+使用对应系统的分发包时，无需安装 Python、Node.js、Rust 或完整宿主。Windows 使用 WebView2 Runtime，安装器在缺少时在线安装；macOS 使用系统 WKWebView，Linux 使用 WebKitGTK 4.1 及相应桌面运行库。启动后填写宿主地址，在 WebUI 页面中登录；只有多个机器人时才需要选择目标。
 
-桌宠没有独立密码框，也不把密码写入本地配置。Windows、Linux 和 macOS 14 及以上为各服务器使用独立 WebView 数据存储；macOS 10.15～13 使用默认 WebKit 数据存储，遵循浏览器的 Cookie 域和路径隔离规则。固定密码登录沿用旧版的 7 天 Cookie，服务端不再额外设置 8 小时会话过期限制；Cookie 有效期内，重连和宿主重启可复用登录，检查登录状态不会延长有效期。Cookie 到期或被清除、会话撤销或宿主认证状态变化导致失效时重新显示 WebUI 登录页。桌宠 WebView 和另外打开的浏览器各自管理会话。
+桌宠没有独立密码框，也不把密码写入本地配置。Windows、Linux 和 macOS 14 及以上为各服务器使用独立 WebView 数据存储；macOS 10.15～13 使用默认 WebKit 数据存储，遵循浏览器的 Cookie 域和路径隔离规则。登录有效期由宿主认证配置决定。Cookie 到期或被清除、会话撤销或宿主认证状态变化导致失效时重新显示 WebUI 登录页。桌宠 WebView 和另外打开的浏览器各自管理会话。
 
 认证完成后切换到同源的独立轻量连接页，维持桌宠通信，不持续加载完整 React WebUI。服务端需要同步更新，提供 `/api/host/desktop-pet/session`；该页面复用现有宿主会话校验，未经认证返回 401，不绕过宿主登录或 Nginx 等反向代理认证。
 
@@ -49,7 +50,7 @@ Windows 准备好工具链并完成 `npm ci` 后也可以双击 `pet-clients/des
 
 截图和持续阅读需同时满足服务器「允许读取桌面」及客户端本次连接的本地授权，实际读取的是客户端电脑主屏；无法确定主屏时会报错。macOS 还需要系统「屏幕录制」权限，拒绝时不会返回截图，权限变更后可能需要重启客户端。Linux 使用 X11 窗口模式，Wayland 会话需要 XWayland；xcap 的截图门户可能每次要求确认，不能保证无人值守连续采样。窗口透明、置顶、位置控制和鼠标穿透也需在目标桌面验证。参见 [xcap 平台支持范围](https://github.com/nashaofu/xcap#implementation-status)。
 
-Windows 的应用条件支持进程名和窗口标题；macOS/Linux 当前按进程名匹配。当前在 Windows 上进行运行验证，macOS/Linux 已提供构建配置但尚未进行实机验证；macOS 最低配置版本为 10.15。
+Windows 的应用条件支持进程名和窗口标题；macOS/Linux 当前按进程名匹配。按目标系统分别验证窗口行为与权限。macOS 最低配置版本为 10.15。
 
 ### 构建与分发
 
@@ -65,7 +66,7 @@ npm run dist:linux
 
 ## 插件控制
 
-使用 SDK 2.17.0+ 和带有本功能的 MaiBot 1.3.16+ Host。SDK 尚未发布时使用[本地 SDK 开发模式](internal-chat.md#sdk-开发联调)。内置桌宠本身不依赖新版 SDK。
+插件开发与实际依赖版本见[插件运行时规则](plugin-runtime-agents.md)。
 
 清单按需声明能力：
 
@@ -103,15 +104,15 @@ if state["ready"]:
 
 插件声明的按钮统一出现在桌宠的拼图图标「插件扩展」菜单中。每个插件最多 10 个按钮，按 `order`、插件 ID、按钮 ID 排序；允许不同插件使用相同按钮 ID。
 
-SDK 2.21 提供 `DesktopPetButton`、`DesktopPetButtonState`，在 `MaiBotPlugin.desktop_pet_buttons` 声明按钮，使用 `get_desktop_pet_button_states()` 返回完整状态，使用 `on_desktop_pet_button_click(button_id)` 接收操作。已有 SDK 2.20 的插件也可直接使用字典声明并实现这两个异步方法。
+SDK 提供 `DesktopPetButton`、`DesktopPetButtonState`，在 `MaiBotPlugin.desktop_pet_buttons` 声明按钮，使用 `get_desktop_pet_button_states()` 返回完整状态，使用 `on_desktop_pet_button_click(button_id)` 接收操作。
 
 按钮仅接受 ID、文字、内置图标和顺序，不允许注入 HTML 或脚本。Host 在点击前校验按钮归属、可见及禁用状态；同一按钮执行中禁止重复点击。回调限时 8 秒，长时间打开的窗口或后台任务应在回调中启动并自行管理生命周期。执行失败会在桌宠显示错误；插件停用、卸载或 Runner 退出后，按钮随注册表清理，窗口重启会重新同步。
 
-状态会在打开扩展菜单、点击完成和运行时状态变化后刷新。插件还可以声明 `desktop_pet.refresh_buttons` 能力并调用 `ctx.desktop_pet.refresh_buttons()` 请求异步刷新；SDK 2.20 可使用 `ctx.call_capability("desktop_pet.refresh_buttons")`。
+状态会在打开扩展菜单、点击完成和运行时状态变化后刷新。插件还可以声明 `desktop_pet.refresh_buttons` 能力并调用 `ctx.desktop_pet.refresh_buttons()` 请求异步刷新，也可使用 `ctx.call_capability("desktop_pet.refresh_buttons")`。
 
 ### 插件内嵌面板
 
-带此功能的 Host 支持按钮回调返回声明式面板，使用 SDK 2.20+ 即可通过字典接入，不需要插件创建窗口或注入 HTML。面板在桌宠内部显示，复用待办的气泡外框、字体和控件。旧插件回调返回 `None` 时行为不变。
+按钮回调可以通过字典返回声明式面板，不需要插件创建窗口或注入 HTML。面板在桌宠内部显示，复用待办的气泡外框、字体和控件。
 
 ```python
 async def on_desktop_pet_button_click(self, button_id):
@@ -249,7 +250,7 @@ async def on_desktop_pet_panel_action(self, button_id, action_id):
 
 「桌宠 → 当前皮肤」可选择皮肤、试播预览、导入 ZIP；保存配置后热切换。`desktop_pet.skin_id` 默认 `builtin`。预览不会打断桌宠；切换先校验并解码所有资源，失败保留原形象并报告错误。原有聊天、待办和默认 SVG 形象仍可使用。
 
-皮肤从程序自带的 `src/desktop_pet/presets/<目录>/skin.json`、实例的 `data/desktop_pet/skins/<目录>/skin.json` 和 `plugins/<插件目录>/skins/<目录>/skin.json` 发现。程序预设随源码和安装包分发，各 Bot 实例均可选择，无需复制到实例目录。插件可以携带静态皮肤，是否执行插件代码与皮肤选择独立；插件不能自动切换用户的皮肤。以上来源之间 ID 重复会明确报错，导入不覆盖已有皮肤。
+皮肤从程序自带的 `internal/desktop_pet/presets/<目录>/skin.json`（发布包内为 `desktop_pet/presets/<目录>/skin.json`）、实例的 `data/desktop_pet/skins/<目录>/skin.json` 和 `plugins/<插件目录>/skins/<目录>/skin.json` 发现。程序预设随源码和安装包分发，各 Bot 实例均可选择，无需复制到实例目录。插件可以携带静态皮肤，是否执行插件代码与皮肤选择独立；插件不能自动切换用户的皮肤。以上来源之间 ID 重复会明确报错，导入不覆盖已有皮肤。
 
 「橙芽与小鱼」（`orange-sprout`）是程序预设，使用橙芽角色和小鱼互动动画。待机为两秒一轮的轻微呼吸和晃动，点击时从待机姿势抱起小鱼，结束时放下双手、收回小鱼并恢复待机姿势；播放器用短暂淡化衔接不同动作，连续点击会从头重播完整动作。小鱼绕飞保留为可单独试播的动作，也可试播递鱼、欢呼和舞蹈。更新后重新打开桌宠窗口以加载新版播放器和皮肤；首次选择预设可在「桌宠 → 当前皮肤」中试播并保存配置。更新不会自动选择新皮肤。预设通过图片帧播放，使用时不需要启动 EmoteLab，也无需安装模型编辑器。
 
@@ -283,9 +284,9 @@ async def on_desktop_pet_panel_action(self, button_id, action_id):
 - `motion` 支持 `none`、`bob`、`sway`、`hop`、`shake`、`pulse`，由主程序提供有限的位移/缩放效果。
 - 四种持续状态必须全部显式映射，允许复用动画。可选事件为 `click`、`happy`、`error`、`greeting`。不存在的资源或动作会报错。
 
-## 动画 SDK（2.18.0）
+## 动画 SDK
 
-需要包含本功能的 Host 和 SDK 2.18.0；本地源码联调仍使用 `MAIBOT_PLUGIN_SDK_PATH`。新接口均需在插件清单声明同名 `desktop_pet.<接口>` 能力：
+动画接口均需在插件清单声明同名 `desktop_pet.<接口>` 能力：
 
 | 方法 | 返回/行为 |
 | --- | --- |
@@ -327,7 +328,7 @@ status = await self.ctx.desktop_pet.animation_status(result["playback_id"])
 
 每次提交生成独立任务 ID 并保存到 `data/desktop_pet/exploration_tasks.json`，按主人真实会话隔离。`desktop_pet_exploration_task` 提供 list/get/progress/complete/fail：Bot 开始和完成关键步骤时明确上报，完成必须提交实际结果，失败记录原因和部分成果；聊天回复或普通工具调用成功不会自动标记完成，不显示推测的百分比。中英日探索提示词已同步引导上报。
 
-已结束任务拒绝迟到或重复更新。主程序重启后，旧进程中未确认结束的任务显示「已中断」；历史结果仍可查看。旧版本仅在聊天里汇报的探索没有独立任务记录，不会凭聊天内容补造进度。候选图式继续使用原有存储，结果可引用其真实 ID。
+已结束任务拒绝迟到或重复更新。主程序重启后，旧进程中未确认结束的任务显示「已中断」；历史结果仍可查看。候选图式继续使用原有存储，结果可引用其真实 ID。
 
 
 ## 思考阶段字幕

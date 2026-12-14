@@ -1,10 +1,6 @@
-# MaiGo 宿主部署（systemd + 静态二进制）
+# MaiGo 宿主部署与核验
 
-不依赖 Docker 的生产部署：push `main` 后 GitHub Actions 构建静态二进制并创建独立的
-`rolling-<短提交>` 预发布，随即用受限 SSH 密钥通知服务器；服务器按提交号定位对应 Release，
-走镜像加速下载、按 API digest 校验、切换并重启，健康检查失败自动回滚。Release 与下载 URL
-每次构建都不同，镜像无法返回旧包。仓库内不含任何服务器地址（地址与密钥都在 Secrets），
-该密钥被 `command=` 锁成只能触发部署，拿不到 shell。
+[发布工作流](../.github/workflows/release.yml) 负责构建、发布和通知。[宿主脚本](../deploy/host) 负责下载校验、切换版本、刷新脚本、同步随包插件、重启与健康检查。以下命令以默认目录和 systemd 服务名为例。
 
 ## 目录布局
 
@@ -18,16 +14,7 @@
 └── maigo.env    环境变量（640 root:maibot，含密钥）
 ```
 
-`current` 包含 `maigo`、静态插件编译用的 `go`、`dashboard/dist`、`desktop_pet/presets`、可选 `bundled-plugins` 与 `host-scripts`。`deploy.sh` 把 `host-scripts` 写回 `deploy/`，再把随包插件同步到实例 `app/plugins/`，并保留插件配置与数据。
-
-表达向量聚类在 Go 进程内执行。从使用 Python 兼容侧车的版本升级时，可以从
-`maigo.env` 移除旧的 `MAIBOT_COMPAT_*` 设置，以及指向 `current/pycompat-src` 的
-`MAIBOT_SOURCE_ROOT`。已有表达向量索引可继续使用。
-
-Go 的表达向量精确检索通过只读文件映射按需访问向量行。JSON 清单和 NPZ 文件仍是权威数据，
-Python 可以直接读取 Go 生成的文件。Go 载入已有压缩 NPZ 时，将归一化后的向量写入临时映射，
-新提交的未压缩 NPZ 直接映射。临时映射可从原索引重建，回滚只需要保留 JSON 和它引用的 NPZ。
-这一 Go 实现保留现有浮点运算、排序和分簇，避免在进程内长期保留全部 float32 数据。
+`current` 包含 `maigo`、`COMMIT`、`VERSION`、`python_bridge`、`dashboard/dist`、`desktop_pet/presets`、可选 `bundled-plugins` 与 `host-scripts`。`deploy.sh` 把 `host-scripts` 写回 `deploy/`，再把随包插件同步到实例 `app/plugins/`，并保留插件配置与数据。
 
 ## 首次安装
 
@@ -37,13 +24,10 @@ Python 可以直接读取 Go 生成的文件。Go 载入已有压缩 NPZ 时，�
 ```bash
 sudo bash deploy/host/install.sh /opt/maigo
 sudo vi /opt/maigo/maigo.env          # 填 MAIBOT_SECRET_KEY
+# 仅从 Docker 迁移时，先停止原实例并备份，再执行下一行
+# sudo bash /opt/maigo/deploy/migrate-from-docker.sh /opt/maigo
+sudo /opt/maigo/deploy/update.sh     # 已有滚动发布时安装首个版本
 sudo systemctl enable --now maigo
-```
-
-已有 Docker 部署时用 `migrate-from-docker.sh` 把命名卷数据搬进 `app/`（卷与镜像保留）：
-
-```bash
-sudo bash deploy/host/migrate-from-docker.sh /opt/maigo
 ```
 
 ## 发布
@@ -51,12 +35,12 @@ sudo bash deploy/host/migrate-from-docker.sh /opt/maigo
 | 通道 | 触发 | Release tag | 用途 |
 | --- | --- | --- | --- |
 | 滚动 | push `main` | `rolling-<短提交>`（prerelease，每次新 Release） | 日常迭代，自动部署 |
-| 版本 | push `v*` tag | `v1.4.5` | 归档、指定版本部署 |
+| 版本 | push `v*` tag | 同名版本标签 | 归档、指定版本部署 |
 
 push `main` 的流程：CI 构建 → 创建 `rolling-<短提交>` → SSH 调 `ci-trigger.sh <提交号>` →
 服务器 `update.sh --expect-commit` 定位 `rolling-<提交前7位>`，按宿主架构选择 AMD64 或 ARM64 包。
 确认 Release 里的提交匹配后，从 `MAIGO_GH_MIRRORS`（默认 `gh-proxy.com`、`ghfast.top`）下载，
-用 GitHub API 的 sha256 digest 校验，再交给 `deploy.sh`。部署完成后 CI 只保留最新
+API 提供 digest 时按 SHA-256 校验，再交给 `deploy.sh`。API 缺少摘要时脚本跳过来源校验，下载后生成的本地校验文件只能检查后续文件变化。部署完成后 CI 只保留最新
 3 个 `rolling-*` Release，其余连同 tag 删除。
 
 手动触发（无参数时自动取最新的 `rolling-*`）：
@@ -72,16 +56,27 @@ sudo MAIGO_RELEASE=latest /opt/maigo/deploy/update.sh            # 改跟正式�
 `maigo-<ver>-linux-arm64.tar.gz` 放进 `incoming/`。以 AMD64 为例：
 
 ```bash
-/opt/maigo/deploy/deploy.sh /opt/maigo/incoming/maigo-1.4.5-linux-amd64.tar.gz
+sudo /opt/maigo/deploy/deploy.sh /opt/maigo/incoming/实际包名.tar.gz
 ```
 
-回滚：`deploy.sh --rollback` 切回上一个 release。重复发布按包指纹
-（`.package.sha256`）判定，内容变了才会重新部署。
+## 核验线上版本
 
-## 回退到 Docker
+推送前记录目标提交完整 SHA，推送后依次核对远端 main、工作流、发布包和运行进程。在宿主机执行以下只读检查。
 
-命名卷在迁移时不删除：
-
-```bash
-cd /opt/maigo && docker compose up -d
+```sh
+cat /opt/maigo/current/COMMIT
+systemctl is-active maigo.service
+pid=$(systemctl show maigo.service -p MainPID --value)
+if [ "$pid" -gt 0 ]; then
+  sudo readlink "/proc/$pid/exe"
+  sudo test "/proc/$pid/exe" -ef /opt/maigo/current/maigo && echo "运行文件与当前版本一致"
+fi
 ```
+
+确认 COMMIT 与目标 SHA 完全相同、服务处于 active、运行文件与发布文件为同一文件。再检查宿主 `/health` 和目标 Worker 就绪状态。启用[只读快照](ops-snapshot.md)时可交叉核对 revision。若不一致，检查工作流通知、下载摘要、部署日志、健康检查及是否触发回滚。业务验收另行记录。
+
+## 回滚
+
+有可用旧版本时可执行 `sudo /opt/maigo/deploy/deploy.sh --rollback`。健康检查失败时脚本会尝试恢复旧版本。切换二进制不会撤销数据库迁移、插件数据或配置更改。回滚后按同样方法核验实际进程。
+
+切回 Docker 前先停止宿主服务，确认原 Compose 项目、卷、数据时间点和迁移兼容性。保留的旧卷不会自动同步宿主运行期间的写入。

@@ -1,17 +1,15 @@
 # Host 能力（cap.call）
 
-对齐 MaiBot `src/plugin_runtime/capabilities/registry.py` 的全表 105 项能力；Host 在
-`RegisterHostCapabilities` 中全部注册，未注册的能力仍按 `capability_service` 语义返回
-`E_METHOD_NOT_ALLOWED`。
+能力名称见[领域定义](../internal/plugin_runtime/capabilities/domains.go)，实际注册见[宿主接线](../internal/plugin_runtime/host/host_capabilities.go)和[桌宠注册](../internal/desktop_pet/capabilities.go)。排查时分开核对能力注册、插件授权、端口注入和业务返回值。
 
-## 已实现（按 Python mixin 分组）
+## 能力分组
 
 | 分组 | 能力 | 说明 |
 | --- | --- | --- |
 | webui | `webui.claim_upload` | 认领 WebUI 临时上传并移动到插件数据目录 |
 | internal_chat | `internal_chat.identity` / `internal_chat.send` | 内部统一聊天平台；发送走 `internalchat.Relay` |
 | personality | `personality.list` / `get_current` / `switch` | 实例 TOML 人设库；`switch` 保注释写回并热重载 |
-| desktop_pet | `desktop_pet.*`（12 项） | 由 `internal/desktop_pet` 外部注册，不在本包 |
+| desktop_pet | `desktop_pet.*` | 由 `internal/desktop_pet` 外部注册，不在本包 |
 | files | `files.list` / `read_text` / `download` / `upload` / `send` | 需 `file_scope` 插件凭证 |
 | send | `send.text` / `emoji` / `image` / `forward` / `hybrid` / `command` / `custom` | 走 `PluginSendPort`；`forward` 经 Platform IO 合并转发节点出站，`command`/`custom` 返回明确未支持错误 |
 | llm | `llm.generate` / `generate_with_tools` / `embed` / `transcribe_audio` / `get_available_models` | 任务/模型路由与 `_resolve_llm_capability_route` 对齐 |
@@ -23,7 +21,7 @@
 | person | `person.get_id` / `get_value` / `get_id_by_name` | 走 `PluginPersonPort` |
 | emoji | `emoji.get_by_description` / `get_random` / `get_count` / `get_emotions` / `get_all` / `get_info` / `register` / `delete` | 读取走 `emojisystem`；写操作走 `PluginEmojiPort` |
 | frequency | `frequency.get_current_talk_value` / `set_adjust` / `get_adjust` | 走 `PluginFrequencyPort` |
-| tool | `tool.get_definitions` | 返回当前插件可用 LLM 工具定义 |
+| tool | `tool.get_definitions` / `tool.manage_builtin_blocks` | 查询工具定义，管理全局或会话范围的内置工具禁用规则 |
 | component | `component.get_all_plugins` / `get_plugin_info` / `get_plugin_config_schema` / `update_plugin_config` / `list_loaded_plugins` / `list_registered_plugins` / `enable` / `disable` / `load_plugin` / `unload_plugin` / `reload_plugin` | `update_plugin_config` 仅 `builtin.plugin-management` 可调；unload 与 Python 一样提示使用 reload |
 | api | `api.call` / `get` / `list` / `replace_dynamic` | `replace_dynamic` 永远放行 |
 | knowledge | `knowledge.search` | 走 `PluginKnowledgePort` |
@@ -42,9 +40,9 @@
 
 ## 插件运行时
 
-`Host` 通过 `PluginBackend` 选择插件后端：`go_native` 由 `host/go_plugins.go` 的进程内客户端承接，Python 插件由 `grpcbridge.Server` 注册的后端承接。`sendPluginRequest` 统一分发 `plugin.invoke_*` 与 `plugin.config_*`；后端未连接时返回明确的运行时未连接错误。
+`Host` 通过 `PluginBackend` 选择插件后端：`go_native` 通过宿主客户端与独立 Go 子进程通信，Python 插件由 `grpcbridge.Server` 注册的后端承接。`sendPluginRequest` 统一分发 `plugin.invoke_*` 与 `plugin.config_*`；后端未连接时返回明确的运行时未连接错误。
 
-gRPC Bridge 由 `MAIGO_GRPC_BRIDGE_MODE` 控制：`managed` 只在存在启用中的 Python 插件时拉起 `python_bridge`，`remote` 监听固定地址等待外部进程拨号，`disabled` 关闭监听。`Host.EnsurePythonBridgePlugin` 供插件市场与启停流程等待目标插件注册完成。
+[Python Bridge](plugin-runtime-agents.md) 由 `MAIGO_GRPC_BRIDGE_MODE` 控制：`managed` 只在存在启用中的 Python 插件时拉起 `python_bridge`，`remote` 监听固定地址等待外部进程拨号，`disabled` 关闭监听。`Host.EnsurePythonBridgePlugin` 供插件市场与启停流程等待目标插件注册完成。
 
 ## 插件组件
 
@@ -75,6 +73,8 @@ Agent 只暴露 Host 中 `enabled`、非 legacy ACTION、非 `visibility=hidden`
 ## RPC 响应形状
 
 `cap.call` 成功时 Envelope payload 为 `{ "success": true, "result": <能力处理器返回值> }`；各能力处理器返回值对齐 Python mixin（通常内含 `"success": true` 与 `value`/`messages`/`result` 字段）。
+
+发送详细回执中的 `post_delivery_errors` 记录送达后的处理错误。重试前先核实投递状态，避免重复发送。数据库调用还需检查内层 `success` 和 `error`。
 
 ## 依赖管理
 

@@ -1,6 +1,6 @@
 # 规则断句与 MaiBot 的差异
 
-适用于 `response_splitter.mode = "rule"`。对应上游 `src/chat/utils/utils.py` 的 `_split_into_sentence_segments`，实现位于 [splitter.go](../internal/chat/replyer/splitter.go)。同步上游时保留下列行为。
+适用于 `response_splitter.mode = "rule"`。处理顺序见[回复流水线](../internal/chat/replyer/pipeline.go)。对应上游 `src/chat/utils/utils.py` 的 `_split_into_sentence_segments`，实现位于 [splitter.go](../internal/chat/replyer/splitter.go)。同步上游时保留下列行为。
 
 - 取消随机逐字拆分和随机相邻合并。同一段文字在插件处理前得到固定分段。
 - 空格两侧各有至少 6 个连续汉字时才允许断开。中英文、数字和版本号之间的空格保留。短中文句子只用空格分隔时可能合成一条。
