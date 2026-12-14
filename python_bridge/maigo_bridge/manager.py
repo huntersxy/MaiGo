@@ -14,11 +14,13 @@ from typing import Any
 
 from .client import BridgeClient, BridgeDisconnected
 from .config import BridgeConfig
+from .desktop_pet_buttons import invoke_button, read_button_declarations, read_button_snapshot
 from .env_manager import DependencyError, DependencyManager
 from .log_bridge import BridgeLogHandler
 from .manifest import Manifest, ManifestError, go_native_binary, load_manifest
 from .sdk_compat import MaiBotPlugin, config_schema, loader
 from .sdk_compat.context import FileScope, PluginContext, current_file_scope, ensure_paths
+from .webui_schema import load_webui_extension
 
 LOGGER = logging.getLogger("maigo_bridge.manager")
 
@@ -69,6 +71,7 @@ class LoadedPlugin:
     enabled: bool = True
     active: bool = False
     registered: bool = False
+    busy_buttons: set[str] = field(default_factory=set)
 
     @property
     def plugin_id(self) -> str:
@@ -399,8 +402,13 @@ class PluginManager:
             plugin_author=manifest.author,
         )
 
-    def _registration_payload(self, loaded: LoadedPlugin, include_components: bool) -> dict[str, Any]:
+    async def _registration_payload(self, loaded: LoadedPlugin, include_components: bool) -> dict[str, Any]:
         manifest = loaded.package.manifest
+        webui = None
+        buttons = []
+        if not loaded.config_error and include_components:
+            webui = await asyncio.to_thread(load_webui_extension, str(loaded.package.source_dir))
+            buttons = read_button_declarations(loaded.plugin)
         return {
             "plugin_id": manifest.plugin_id,
             "display_name": manifest.name,
@@ -408,25 +416,25 @@ class PluginManager:
             "plugin_type": "third_party",
             "components": list(loaded.components) if include_components else [],
             "llm_providers": list(loaded.providers),
-            "capabilities_required": list(manifest.capabilities),
+            "capabilities_required": [] if loaded.config_error else list(manifest.capabilities),
             "dependencies": manifest.python_requirements(),
             "config_reload_subscriptions": list(manifest.config_reload_subscriptions),
-            "default_config": loaded.plugin.get_default_config(),
-            "config_schema": self._webui_config_schema(loaded),
+            "default_config": {} if loaded.config_error else loaded.plugin.get_default_config(),
+            "config_schema": {} if loaded.config_error else self._webui_config_schema(loaded),
             "config_error": loaded.config_error,
-            "desktop_pet_buttons": [],
+            "webui": webui.model_dump(mode="json", exclude_none=True) if webui else None,
+            "desktop_pet_buttons": [button.model_dump() for button in buttons],
         }
 
     async def _register(self, loaded: LoadedPlugin, include_components: bool) -> None:
         if self.client is None:
             raise BridgeDisconnected("Bridge 尚未连接主核")
         manifest = loaded.package.manifest
+        payload = await self._registration_payload(loaded, include_components)
         await self.client.bootstrap_plugin(
             manifest.plugin_id, manifest.version, "third_party", list(manifest.capabilities)
         )
-        await self.client.register_plugin(
-            manifest.plugin_id, self._registration_payload(loaded, include_components)
-        )
+        await self.client.register_plugin(manifest.plugin_id, payload)
         loaded.registered = True
 
     async def _activate(self, loaded: LoadedPlugin) -> None:
@@ -529,7 +537,7 @@ class PluginManager:
             loaded = self.loaded.get(plugin_id)
             if loaded is None:
                 return {}
-            return self._registration_payload(loaded, include_components=True)
+            return await self._registration_payload(loaded, include_components=True)
         loaded = await self._require_loaded(plugin_id)
         if action == "validate_config":
             model = type(loaded.plugin).get_config_model()
@@ -697,26 +705,44 @@ class PluginManager:
         return {"widgets": [], "values": {}}
 
     async def _webui_reload(self, plugin_id: str) -> dict[str, Any]:
-        loaded = await self._require_loaded(plugin_id)
-        handler = getattr(loaded.plugin, "webui_documents", None) or getattr(loaded.plugin, "get_webui_documents", None)
-        if not callable(handler):
-            return {"documents": []}
-        result = handler()
-        if inspect.isawaitable(result):
-            result = await result
-        return {"documents": list(result or [])}
+        loaded = self.loaded.get(plugin_id)
+        if loaded is None or not loaded.active or loaded.config_error:
+            raise ValueError("插件未运行或配置无效")
+        extension = await asyncio.to_thread(load_webui_extension, str(loaded.package.source_dir))
+        if extension is None:
+            raise ValueError("插件未声明 WebUI")
+        if self.loaded.get(plugin_id) is not loaded:
+            raise ValueError("插件已卸载或重载")
+        return {"documents": [
+            {"id": page.id, "entry": page.entry, "document": page.document}
+            for page in extension.pages if page.mode == "custom"
+        ]}
 
     async def _desktop_pet_buttons(self, plugin_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        loaded = await self._require_loaded(plugin_id)
-        states: dict[str, Any] = {}
-        handler = getattr(loaded.plugin, "desktop_pet_button_states", None)
-        if callable(handler):
-            result = handler(str(request.get("button_id") or ""))
-            if inspect.isawaitable(result):
-                result = await result
-            if isinstance(result, dict):
-                states = result
-        return {"buttons": [], "states": states}
+        loaded = self.loaded.get(plugin_id)
+        if loaded is None or not loaded.active or loaded.config_error:
+            raise ValueError("插件未运行或配置无效")
+        button_id = request.get("button_id")
+        if button_id is not None:
+            if not isinstance(button_id, str) or not button_id:
+                raise ValueError("按钮 ID 无效")
+            if button_id in loaded.busy_buttons:
+                raise ValueError("按钮正在执行中")
+            loaded.busy_buttons.add(button_id)
+        token = loader.set_current_plugin(loaded.plugin)
+        try:
+            snapshot = await read_button_snapshot(loaded.plugin)
+            if self.loaded.get(plugin_id) is not loaded:
+                raise ValueError("插件已卸载或重载")
+            if button_id is not None:
+                panel = await invoke_button(loaded.plugin, snapshot, button_id, request.get("action_id"))
+                snapshot = await read_button_snapshot(loaded.plugin)
+                snapshot.panel = panel
+            return snapshot.model_dump(mode="json", exclude_none=True)
+        finally:
+            loader.reset_current_plugin(token)
+            if button_id is not None:
+                loaded.busy_buttons.discard(button_id)
 
     async def _invoke_component(self, plugin_id: str, request: dict[str, Any]) -> Any:
         loaded = await self._require_loaded(plugin_id)

@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"MaiGo/internal/plugin_runtime/protocol"
@@ -159,7 +160,24 @@ func ValidateWebUIExtension(raw map[string]any) (map[string]any, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	if err := ValidateWebUIJSON(raw, MaxWebUIRegistrationBytes, MaxWebUIDeclarationDepth); err != nil {
+	// HTML 使用独立的文档配额，注册元数据不重复计入 HTML。
+	metadata := maps.Clone(raw)
+	if pages, ok := raw["pages"].([]any); ok {
+		if len(pages) > 20 {
+			return nil, fmt.Errorf("pages 最多 20 项")
+		}
+		declarations := make([]any, len(pages))
+		for i, item := range pages {
+			declarations[i] = item
+			if page, ok := item.(map[string]any); ok && page["mode"] == "custom" {
+				declaration := maps.Clone(page)
+				delete(declaration, "document")
+				declarations[i] = declaration
+			}
+		}
+		metadata["pages"] = declarations
+	}
+	if err := ValidateWebUIJSON(metadata, MaxWebUIRegistrationBytes, MaxWebUIDeclarationDepth); err != nil {
 		return nil, err
 	}
 	schemaVersion := 2
@@ -171,6 +189,7 @@ func ValidateWebUIExtension(raw map[string]any) (map[string]any, error) {
 		schemaVersion = number
 	}
 	capabilities := []string{}
+	capabilityValues := []any{}
 	if rawCapabilities, exists := raw["required_capabilities"]; exists && rawCapabilities != nil {
 		items, ok := rawCapabilities.([]any)
 		if !ok || len(items) > 4 {
@@ -182,6 +201,7 @@ func ValidateWebUIExtension(raw map[string]any) (map[string]any, error) {
 				return nil, fmt.Errorf("required_capabilities 含未知能力: %v", item)
 			}
 			capabilities = append(capabilities, value)
+			capabilityValues = append(capabilityValues, value)
 		}
 	}
 	pagesRaw, ok := raw["pages"].([]any)
@@ -228,7 +248,7 @@ func ValidateWebUIExtension(raw map[string]any) (map[string]any, error) {
 	}
 	normalized := map[string]any{
 		"schema_version":        schemaVersion,
-		"required_capabilities": capabilities,
+		"required_capabilities": capabilityValues,
 		"pages":                 pagesRaw,
 	}
 	if workspaceTitle != "" {

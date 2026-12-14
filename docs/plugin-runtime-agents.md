@@ -24,6 +24,12 @@
 - 项目约束称此通道为 gRPC。实际传输见 [Go 帧读写](../internal/plugin_runtime/grpcbridge/wire.go) 与 [Python 客户端](../python_bridge/maigo_bridge/client.py)，使用长度前缀 JSON 帧，不能直接用标准 gRPC 客户端连接。单条全双工连接复用多个插件，控制字段强类型，动态业务负载使用 UTF-8 JSON 保持大整数精度。
 - 桌宠、首页卡片、LLM Provider、消息网关与声明式 WebUI 的契约对三种形态一致。
 
+## Python 插件页面和桌宠按钮
+
+- [页面声明](../python_bridge/maigo_bridge/webui_schema.py) 使用协议 2。Bridge 从实际加载目录读取 `webui.json`，校验后注册。旧声明需在插件源码中迁移，不能只改版本号。未声明页面时不显示扩展。
+- [宿主校验](../internal/plugin_runtime/host/webui_schema_part2.go) 核对页面引用的静态 API、名称和版本。自定义页面只允许从插件目录内的普通 HTML 文件读取。页面重载只更新文档内容，页面 ID 或入口变化需要重载插件。
+- [桌宠按钮](../python_bridge/maigo_bridge/desktop_pet_buttons.py) 在注册时检查声明和异步回调。点击前检查可见和禁用状态，同一按钮执行期间拒绝重复点击。
+
 ## 验收
 
 - 分别用实际产物验证新装、升级、启停、重载、卸载和 WebUI 管理链路。核对实际加载的版本、依赖、配置、数据及组件行为，并检查同一插件 ID 的重复注册。
