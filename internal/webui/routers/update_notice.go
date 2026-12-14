@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"MaiGo/changelogs"
 	"MaiGo/internal/common/self_update"
 	appversion "MaiGo/internal/common/version"
 
@@ -189,6 +190,9 @@ func isVersionInRange(version, fromVersion, currentVersion string) bool {
 
 func parseChangelogEntries(path string) []changelogEntry {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		raw, err = changelogs.Bundled, nil
+	}
 	if err != nil {
 		zap.L().Warn("读取更新日志失败", zap.String("path", path), zap.Error(err))
 		return nil

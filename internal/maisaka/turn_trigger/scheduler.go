@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -445,7 +446,7 @@ func filterExternalMessages(runtime RuntimeView, messages []PendingMessage) []Pe
 			set = runtime.OnlineBotAccountIDs(message.Platform)
 			accounts[message.Platform] = set
 		}
-		if _, isSelf := set[message.UserID]; !isSelf {
+		if _, isSelf := set[strings.TrimSpace(message.UserID)]; !isSelf {
 			out = append(out, message)
 		}
 	}

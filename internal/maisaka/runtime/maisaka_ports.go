@@ -1060,14 +1060,8 @@ func (a *Agent) buildMaisakaRuntime(kind string, targetID int64, session *Sessio
 			}
 			return true
 		},
-		MentionDetector: a.buildMentionDetector(kind, targetID),
-		OnlineBotAccountIDs: func(string) map[string]struct{} {
-			out := map[string]struct{}{}
-			if a.SelfID() > 0 {
-				out[strconv.FormatInt(a.SelfID(), 10)] = struct{}{}
-			}
-			return out
-		},
+		MentionDetector:     a.buildMentionDetector(kind, targetID),
+		OnlineBotAccountIDs: a.onlineBotAccountIDs,
 		Monitor: func() *AgentMonitorEmitter {
 			emitter := NewAgentMonitorEmitter(sessionID, func(messageID string) (maisaka.ContextMessage, bool) {
 				runtime := session.MaisakaRuntime()
