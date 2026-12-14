@@ -81,17 +81,26 @@ type PluginSendPort interface {
 	SendPluginMessage(ctx context.Context, req PluginSendRequest) (PluginSendResult, error)
 }
 
+// PluginPromptMessage 是插件 prompt 以消息列表（[{role, content}]）传入时的一条消息
+type PluginPromptMessage struct {
+	Role    string
+	Content string
+}
+
 // PluginLLMRequest 插件 LLM 请求，对齐 LLMServiceRequest 能力侧字段
 type PluginLLMRequest struct {
 	TaskName         string
 	TaskNameProvided bool
 	RequestType      string
-	Prompt           string
-	Model            string
-	ModelName        string
-	Temperature      *float64
-	MaxTokens        *int
-	Tools            []any
+	// Prompt 是 prompt 为字符串（或字符串列表拼接）时的提示文本
+	Prompt string
+	// PromptMessages 是 prompt 为消息列表时的角色消息；非空时 Prompt 为空
+	PromptMessages []PluginPromptMessage
+	Model          string
+	ModelName      string
+	Temperature    *float64
+	MaxTokens      *int
+	Tools          []any
 }
 
 // PluginEmbedRequest 插件 Embedding 请求
