@@ -48,6 +48,8 @@ type Ports struct {
 	WrapUsageRecordingModel func(inner model.AgenticModel, cfg ModelConfig) model.AgenticModel
 	// NormalizeTextToolCalls 将模型正文/推理中的文本工具调用恢复为结构化调用
 	NormalizeTextToolCalls func(message *schema.AgenticMessage, tools []*schema.ToolInfo, toolChoice string, occupiedCallIDs []string) (*schema.AgenticMessage, error)
+	// DiscoveredToolInfos 从成功的 tool_search 结果中提取临时可用工具定义
+	DiscoveredToolInfos func(items []ContextItem, existing []*schema.ToolInfo) []*schema.ToolInfo
 }
 
 var ports Ports
@@ -67,6 +69,14 @@ func normalizeContextImages(items []ContextItem) []ContextItem {
 		return items
 	}
 	return ports.NormalizeContextImages(items)
+}
+
+// discoveredToolInfos 返回按 tool_search 结果扩展后的工具定义
+func discoveredToolInfos(items []ContextItem, existing []*schema.ToolInfo) []*schema.ToolInfo {
+	if ports.DiscoveredToolInfos == nil {
+		return existing
+	}
+	return ports.DiscoveredToolInfos(items, existing)
 }
 
 // contextItemsForConfig 投影 eino 消息并按模型图片限制治理；限制缺省时沿用默认行为

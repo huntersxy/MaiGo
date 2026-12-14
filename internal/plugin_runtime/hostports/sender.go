@@ -190,7 +190,7 @@ func (s *Sender) SendPluginMessage(ctx context.Context, req pluginruntime.Plugin
 	if err != nil {
 		return pluginruntime.PluginSendResult{}, err
 	}
-	return pluginruntime.PluginSendResult{Sent: true, MessageID: result.MessageID}, nil
+	return pluginruntime.PluginSendResult{Sent: true, MessageID: result.MessageID, PostDeliveryErrors: result.PostDeliveryErrors}, nil
 }
 
 // validateSendReply 校验引用回复参数；Python 侧发送前同样要求原消息 ID

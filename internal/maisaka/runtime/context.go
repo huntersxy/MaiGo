@@ -157,6 +157,7 @@ func (a *Agent) buildConversationToolContext(ctx context.Context, kind string, t
 		EffectiveReplyTo:        &effectiveReplyTo,
 		EnableReplyAt:           kind == memory.ConversationKindGroup && a.replyAtEnabled(),
 		MemoryQueryDefaultLimit: memoryQueryDefaultLimit,
+		BlockedBuiltinTools:     a.blockedBuiltinTools(kind, targetID, sessionID, kind == memory.ConversationKindGroup),
 		ResolvePicture: func(msgID string, index int) (string, string, error) {
 			return resolveSessionPicture(session, msgID, index)
 		},

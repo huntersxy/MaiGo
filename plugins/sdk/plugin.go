@@ -11,7 +11,7 @@ import (
 )
 
 // ContractVersion identifies the MaiBot SDK contract this package follows.
-const ContractVersion = "2.23.0"
+const ContractVersion = "2.24.0"
 
 type Metadata struct {
 	WireVersion       int                `json:"wire_version"`
@@ -93,6 +93,21 @@ func (c *Context) Call(capability string, args map[string]any) (any, error) {
 		return nil, err
 	}
 	return result["result"], nil
+}
+
+// SetBuiltinToolBlockRule 为当前插件登记一条 MaiSaka 内置工具禁用规则。
+// scope 传 "global" 或 map 形式的范围对象（platform/chat_type/session_id 至少一项）。
+func (c *Context) SetBuiltinToolBlockRule(ruleID string, scope any, toolNames ...string) error {
+	_, err := c.Call("tool.manage_builtin_blocks", map[string]any{
+		"action": "set", "rule_id": ruleID, "scope": scope, "tool_names": toolNames,
+	})
+	return err
+}
+
+// RemoveBuiltinToolBlockRule 撤销当前插件的一条内置工具禁用规则。
+func (c *Context) RemoveBuiltinToolBlockRule(ruleID string) error {
+	_, err := c.Call("tool.manage_builtin_blocks", map[string]any{"action": "remove", "rule_id": ruleID})
+	return err
 }
 
 // RouteMessageOptions 入站消息路由的附带字段，对齐上游 RouteMessagePayload。

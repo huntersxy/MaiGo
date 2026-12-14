@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -99,18 +98,40 @@ func (h *conversationAgentFilesHost) TellAgent(ctx context.Context, text, target
 		return nil, err
 	}
 	status := h.agent.acpService.Status()
+	snapshot := h.agent.acpService.Snapshot(&h.sessionID)
+	scopeKey := task.ScopeKey
+	if scopeKey == "" {
+		if ag := h.agent.acpService.Agent(); ag != nil {
+			scopeKey = ag.ScopeKeyFor(h.sessionID)
+		}
+	}
+	queuePos := 0
+	if queuedList, ok := snapshot["queued_tasks"].([]map[string]any); ok {
+		for idx, item := range queuedList {
+			if id, _ := item["task_id"].(string); id == task.ID {
+				queuePos = idx + 1
+				break
+			}
+		}
+	}
+	activeInScope := false
+	if activeList, ok := snapshot["active_tasks"].([]map[string]any); ok && len(activeList) > 0 {
+		activeInScope = true
+	}
 	result := map[string]any{
-		"delivered": true,
-		"relay_id":  relayID,
-		"target":    maibotAgentID,
-		"name":      status.Name,
-		"images":    attachments,
-		"task_id":   task.ID,
-		"queued":    true,
-		"paused":    status.Paused,
+		"delivered":       true,
+		"relay_id":        relayID,
+		"target":          maibotAgentID,
+		"name":            status.Name,
+		"images":          attachments,
+		"task_id":         task.ID,
+		"scope_key":       scopeKey,
+		"queued":          queuePos > 0 || status.Paused,
+		"queue_position":  queuePos,
+		"active_in_scope": activeInScope,
+		"paused":          status.Paused,
 	}
 	if status.Paused {
-		result["error"] = status.Error
 		result["notice"] = "Agent 已暂停，消息仅入队；请在 WebUI 恢复后执行。"
 	}
 	return result, nil
@@ -121,7 +142,7 @@ func (h *conversationAgentFilesHost) resolveChatRelayImages(ctx context.Context,
 	if len(references) == 0 {
 		return nil, []map[string]string{}, nil
 	}
-	workspace := filepath.Join(h.agent.acpService.DataDir(), "workspace")
+	workspace := h.agent.acpService.Workspace()
 	resolved, err := agent.ResolveRelayImages(ctx, &chatRelayImageResolver{
 		source:    func() map[string][]media.Ref { return h.agent.SessionSourceImages(h.sessionID) },
 		workspace: workspace,
@@ -158,16 +179,18 @@ func (r *chatRelayImageResolver) Workspace() string {
 func (r *chatRelayImageResolver) AllowAgentOnlyRefs() bool                    { return false }
 func (r *chatRelayImageResolver) ResolveWorkspacePath(string) (string, error) { return "", nil }
 
-// AgentStatus 返回 Agent 状态
+// AgentStatus 返回按当前聊天作用域过滤的 Agent 完整追踪快照
 func (h *conversationAgentFilesHost) AgentStatus(ctx context.Context) (map[string]any, []agentfiles.Image, error) {
+	_ = ctx
 	if h.agent == nil || h.agent.acpService == nil {
 		return nil, nil, fmt.Errorf("Agent 未启动，请在设置的“Agent连接”中启用连接。")
 	}
-	status := h.agent.acpService.Status()
-	raw, err := statusMap(status)
-	if err != nil {
-		return nil, nil, err
+	var chatFilter *string
+	if h.sessionID != "" && h.sessionID != maibotAgentID {
+		id := h.sessionID
+		chatFilter = &id
 	}
+	raw := h.agent.acpService.Snapshot(chatFilter)
 	payload, images := agentfiles.StatusPayload(raw)
 	return payload, images, nil
 }
@@ -180,6 +203,30 @@ func (h *conversationAgentFilesHost) AgentChats(context.Context) ([]map[string]a
 // AgentRecent 仅独立 Agent 可用
 func (h *conversationAgentFilesHost) AgentRecent(context.Context, string, int) (map[string]any, error) {
 	return nil, fmt.Errorf("跨聊天读取由独立 Agent 执行；普通聊天请使用 agent_talk。")
+}
+
+// AgentCancel 取消本聊天发起的排队或运行中任务
+func (h *conversationAgentFilesHost) AgentCancel(_ context.Context, taskID, scopeKey string) (map[string]any, error) {
+	if h.agent == nil || h.agent.acpService == nil {
+		return nil, fmt.Errorf("Agent 未启动，请在设置的“Agent连接”中启用连接。")
+	}
+	caller := h.sessionID
+	if caller == maibotAgentID {
+		caller = ""
+	}
+	return h.agent.acpService.CancelTask(taskID, scopeKey, caller)
+}
+
+// AgentResetSession 重置当前聊天或指定作用域的外部 ACP 会话
+func (h *conversationAgentFilesHost) AgentResetSession(_ context.Context, scopeKey string) (map[string]any, error) {
+	if h.agent == nil || h.agent.acpService == nil {
+		return nil, fmt.Errorf("Agent 未启动，请在设置的“Agent连接”中启用连接。")
+	}
+	caller := h.sessionID
+	if caller == maibotAgentID {
+		caller = ""
+	}
+	return h.agent.acpService.ResetSession(scopeKey, caller)
 }
 
 // ListFiles 列出当前聊天的附件

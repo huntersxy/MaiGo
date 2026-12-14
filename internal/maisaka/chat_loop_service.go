@@ -176,6 +176,8 @@ type ChatLoopService struct {
 	IncludeDayBoundaryTimeMessages bool
 	// PlannerMessageSteering 是否启用快速反应模式：启用时 Planner 走流式请求，打断可保留已收到的片段
 	PlannerMessageSteering bool
+	// StripAssistantMessages 非被动 Planner 请求前移除历史纯文本助手分析，保留工具调用链
+	StripAssistantMessages bool
 	// MeasureSections 测量提示词分段用量，由宿主注入 context.usage 实现；nil 表示不统计
 	MeasureSections func(items []ContextItem, historyItemCount int, tools []ToolSpec) []ContextSectionUsage
 	// LimitImages 限制请求内图片数量，由宿主注入 visual.message_limiter 实现；nil 表示不限制
@@ -487,6 +489,19 @@ func (s *ChatLoopService) BuildCurrentChatAttentionTailMessage() string {
 	return ""
 }
 
+// ReasoningOnlyRetryPrompt Planner 只返回内部推理时追加的一次性行动提示
+const ReasoningOnlyRetryPrompt = "上一轮请求只返回了内部推理内容，未输出任何可用回复或工具调用。请立即给出明确决策，并调用相应工具或返回明确动作结果，不要仅输出思考过程。"
+
+// mergeChatUsage 累加恢复请求与首次请求的模型用量
+func mergeChatUsage(first, second ChatUsage) ChatUsage {
+	return ChatUsage{
+		PromptTokens:     first.PromptTokens + second.PromptTokens,
+		CompletionTokens: first.CompletionTokens + second.CompletionTokens,
+		CacheHitTokens:   first.CacheHitTokens + second.CacheHitTokens,
+		CacheMissTokens:  first.CacheMissTokens + second.CacheMissTokens,
+	}
+}
+
 // BuildRequestMessages 构造发给大模型的消息列表，并返回系统提示词之后的历史条数
 func (s *ChatLoopService) BuildRequestMessages(
 	selectedHistory []ContextMessage,
@@ -602,6 +617,26 @@ func (s *ChatLoopService) buildRequestMessages(
 		panic(err)
 	}
 	return items, historyItemCount
+}
+
+// stripAssistantAnalysisMessages 移除没有工具调用链的纯文本助手分析，保留工具调用与结果
+func stripAssistantAnalysisMessages(history []ContextMessage) []ContextMessage {
+	toolTurns := map[string]struct{}{}
+	for _, message := range history {
+		if message.Role == RoleAssistant && len(message.ToolCalls) > 0 && message.LogicalTurnID != "" {
+			toolTurns[message.LogicalTurnID] = struct{}{}
+		}
+	}
+	out := make([]ContextMessage, 0, len(history))
+	for _, message := range history {
+		if message.Role == RoleAssistant && len(message.ToolCalls) == 0 {
+			if _, ok := toolTurns[message.LogicalTurnID]; !ok {
+				continue
+			}
+		}
+		out = append(out, message)
+	}
+	return out
 }
 
 // ValidateFunctionCallContextAnchors 禁止请求历史从缺少 user/function output 锚点的工具调用开始
@@ -1008,6 +1043,10 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 		ordinaryHistory = append(ordinaryHistory, message)
 	}
 	selected, reason := s.SelectLLMContextMessages(ordinaryHistory, requestKind, maxContextSize)
+	if requestKind == "planner" && s.StripAssistantMessages &&
+		s.ChatPromptName() != "planner_passive_group" && s.ChatPromptName() != "planner_passive_private" {
+		selected = stripAssistantAnalysisMessages(selected)
+	}
 	s.IncludeDayBoundaryTimeMessages = requestKind == "planner"
 	enableVisual := s.EnableVisualMessage && ResolveEnableVisualMessage(requestKind)
 	items, historyItemCount := s.buildRequestMessages(selected, enableVisual, systemPrompt, injected, tail, finalUserMessage, strings.Join(deferredToolsReminder, "\n"))
@@ -1065,6 +1104,29 @@ func (s *ChatLoopService) ChatLoopStep(ctx context.Context, chatHistory []Contex
 		return ChatResponse{PrivateScreen: request.PrivateScreen}, err
 	}
 	response.PrivateScreen = request.PrivateScreen
+	if requestKind == "planner" && !response.PrivateScreen &&
+		strings.TrimSpace(response.Content) == "" && len(response.ToolCalls) == 0 && len(response.NativeToolCalls) == 0 &&
+		strings.TrimSpace(response.Reasoning) != "" {
+		retryItems := cloneContextItems(items)
+		retryItems = append(retryItems, ContextItem{Role: RoleUser, Text: ReasoningOnlyRetryPrompt})
+		retryRequest := request
+		retryRequest.Items = retryItems
+		retryResponse, retryErr := client.Chat(ctx, retryRequest)
+		if retryErr != nil {
+			zap.L().Warn("Planner 仅返回推理内容，单次恢复请求失败",
+				zap.String("session_id", s.SessionID), zap.Error(retryErr))
+		} else {
+			retryResponse.PrivateScreen = request.PrivateScreen
+			retryResponse.Usage = mergeChatUsage(response.Usage, retryResponse.Usage)
+			if strings.TrimSpace(retryResponse.Content) == "" && len(retryResponse.ToolCalls) == 0 && len(retryResponse.NativeToolCalls) == 0 {
+				zap.L().Warn("Planner 单次恢复后仍无有效行动或可见输出", zap.String("session_id", s.SessionID))
+			} else {
+				zap.L().Info("Planner 推理恢复成功", zap.String("session_id", s.SessionID), zap.Int("tool_calls", len(retryResponse.ToolCalls)))
+			}
+			response = retryResponse
+			items = retryItems
+		}
+	}
 	if requestKind == "planner" && !response.PrivateScreen {
 		requestClient := response.RequestClient
 		if requestClient == nil {

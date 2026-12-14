@@ -88,7 +88,7 @@ func (h *acpAgentHost) RecentAgentMessages(ctx context.Context, target string, l
 	}
 	queryLimit := limit
 	if queryLimit == 0 {
-		queryLimit = 500
+		queryLimit = 100000
 	}
 	logs, err := h.mem.ListRecentMessagesBySessionID(ctx, target, queryLimit, 0)
 	if err != nil {
@@ -147,7 +147,7 @@ func (h *acpAgentHost) TellAgent(ctx context.Context, text, target string, image
 	if err != nil {
 		return nil, err
 	}
-	relayText := fmt.Sprintf("[传话 %s，来自 %s，回复目标 %s]\n%s\n", relayID, name, target, text)
+	relayText := fmt.Sprintf("[传话 %s，来自 %s，回复目标 %s]\n%s\n", relayID, name, agent.DefaultAgentID, text)
 	if len(attachments) > 0 {
 		encoded, err := json.Marshal(attachments)
 		if err != nil {
@@ -524,5 +524,39 @@ func reportACPFailure(maiAgent *maisaruntime.Agent, mem *memory.Manager, render 
 	}
 	if _, err := maiAgent.EnqueueInternalTask(context.Background(), kind, targetID, text, "agent_relay", agentName+"执行失败"); err != nil {
 		zap.L().Warn("Agent 失败通知未送达", zap.String("target", target), zap.Strings("tasks", taskIDs), zap.Error(err))
+	}
+}
+
+// reportACPApprovalPending 对齐 messaging.report_approval_pending：在任务阻塞等待 WebUI 审批时提醒发起聊天
+func reportACPApprovalPending(maiAgent *maisaruntime.Agent, mem *memory.Manager, agentName, target, title string, timeoutSec float64) {
+	if maiAgent == nil || mem == nil {
+		return
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	var row chatsession.Record
+	if err := mem.GetDB().WithContext(context.Background()).Where("session_id = ?", target).First(&row).Error; err != nil {
+		return
+	}
+	kind, targetID, err := chatTargetFromRecord(&row)
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(agentName) == "" {
+		agentName = "麦麦的 Agent"
+	}
+	opTitle := strings.TrimSpace(title)
+	if opTitle == "" {
+		opTitle = "外部工具调用"
+	}
+	timeoutHint := ""
+	if timeoutSec > 0 {
+		timeoutHint = fmt.Sprintf("（超过 %g 秒未审批将自动超时取消）", timeoutSec)
+	}
+	text := fmt.Sprintf("[审批等待] %s 正在执行操作「%s」，等待你在 WebUI 的独立 Agent 页面确认授权%s。", agentName, opTitle, timeoutHint)
+	if _, err := maiAgent.EnqueueInternalTask(context.Background(), kind, targetID, text, "agent_relay", agentName+"等待审批"); err != nil {
+		zap.L().Warn("Agent 审批提醒未送达", zap.String("target", target), zap.Error(err))
 	}
 }

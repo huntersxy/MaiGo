@@ -23,11 +23,11 @@ import (
 )
 
 const (
-	qrBindBaseURL   = "https://q.qq.com/lite"
-	qrConnectURL    = "https://q.qq.com/qqbot/openclaw/connect.html"
-	qrPollInterval  = 2 * time.Second
-	qrTaskTTL       = 5 * time.Minute
-	qrHTTPTimeout   = 10 * time.Second
+	qrBindBaseURL  = "https://q.qq.com/lite"
+	qrConnectURL   = "https://q.qq.com/qqbot/openclaw/connect.html"
+	qrPollInterval = 2 * time.Second
+	qrTaskTTL      = 5 * time.Minute
+	qrHTTPTimeout  = 10 * time.Second
 )
 
 // QRLoginSnapshot 公开快照，不含 AES 密钥与密文

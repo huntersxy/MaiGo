@@ -324,21 +324,28 @@ type APIProvider struct {
 }
 
 type AgentConfig struct {
-	Enabled         bool              `toml:"enabled,omitempty"`
-	AllowUsers      []string          `toml:"allow_users,omitempty"`
-	AllowGroups     []string          `toml:"allow_groups,omitempty"`
-	PlannerEnabled  bool              `toml:"planner_enabled,omitempty"`
-	PlannerSessions []string          `toml:"planner_sessions,omitempty"`
-	Connection      string            `toml:"connection,omitempty"`
-	DesktopManifest string            `toml:"desktop_manifest,omitempty"`
-	AcpCommand      string            `toml:"acp_command,omitempty"`
-	AcpArgs         []string          `toml:"acp_args,omitempty"`
-	AcpCwd          string            `toml:"acp_cwd,omitempty"`
-	AcpRemoteCwd    string            `toml:"acp_remote_cwd,omitempty"`
-	McpPort         int               `toml:"mcp_port,omitempty"`
-	AcpEnv          map[string]string `toml:"acp_env,omitempty"`
-	AcpModel        string            `toml:"acp_model,omitempty"`
-	AcpTimeout      float64           `toml:"acp_timeout,omitempty"`
+	Enabled             bool              `toml:"enabled,omitempty"`
+	AllowUsers          []string          `toml:"allow_users,omitempty"`
+	AllowGroups         []string          `toml:"allow_groups,omitempty"`
+	PlannerEnabled      bool              `toml:"planner_enabled,omitempty"`
+	PlannerSessions     []string          `toml:"planner_sessions,omitempty"`
+	Connection          string            `toml:"connection,omitempty"`
+	DesktopManifest     string            `toml:"desktop_manifest,omitempty"`
+	SessionScope        string            `toml:"session_scope,omitempty"`
+	MaxChatSessions     int               `toml:"max_chat_sessions,omitempty"`
+	MaxConcurrentTurns  int               `toml:"max_concurrent_turns,omitempty"`
+	AcpCommand          string            `toml:"acp_command,omitempty"`
+	AcpArgs             []string          `toml:"acp_args,omitempty"`
+	AcpCwd              string            `toml:"acp_cwd,omitempty"`
+	AcpRemoteCwd        string            `toml:"acp_remote_cwd,omitempty"`
+	McpPort             int               `toml:"mcp_port,omitempty"`
+	AcpEnv              map[string]string `toml:"acp_env,omitempty"`
+	AcpModel            string            `toml:"acp_model,omitempty"`
+	AcpTimeout          float64           `toml:"acp_timeout,omitempty"`
+	AcpTurnTimeout      float64           `toml:"acp_turn_timeout,omitempty"`
+	AcpIdleTimeout      float64           `toml:"acp_idle_timeout,omitempty"`
+	AcpApprovalTimeout  float64           `toml:"acp_approval_timeout,omitempty"`
+	AcpPermissionPolicy string            `toml:"acp_permission_policy,omitempty"`
 }
 
 type AttentionDriftConfig struct {
@@ -359,6 +366,7 @@ type BotConfig struct {
 type CapabilitiesConfig struct {
 	LoadAllTools                bool `toml:"load_all_tools,omitempty"`
 	ToolSearchInjectTopLevel    bool `toml:"tool_search_inject_top_level"`
+	StripAssistantMessages      bool `toml:"strip_assistant_messages"`
 	Files                       bool `toml:"files,omitempty"`
 	ToolResultCondense          bool `toml:"tool_result_condense,omitempty"`
 	ToolResultCondenseThreshold int  `toml:"tool_result_condense_threshold,omitempty"`

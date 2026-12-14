@@ -874,7 +874,8 @@ func (e *ReasoningEngine) handlePlannerResponseActions(ctx context.Context, resp
 	plannerContent := GetPlannerContent(response)
 	// 新消息到达时必须先穿过防抖；旧的等待/静默决策不能盖过已就绪的新输入。
 	waitingDecision := len(response.ToolCalls) == 0 && !(e.PassiveReplyerEnabled() && plannerContent != "")
-	if !waitingDecision {
+	waitBlocked := runtime.BuiltinToolBlocked("wait")
+	if !waitingDecision && !waitBlocked {
 		for _, call := range response.ToolCalls {
 			if call.Name == "wait" {
 				waitingDecision = true
@@ -905,7 +906,7 @@ func (e *ReasoningEngine) handlePlannerResponseActions(ctx context.Context, resp
 	e.lastReasoningContent = plannerContent
 	state.LastThought = plannerContent
 	// 无参数 wait 是终止信号：不写入工具调用，也不执行同批其它工具
-	if hasTerminalWaitToolCall(response.ToolCalls) {
+	if hasTerminalWaitToolCall(response.ToolCalls) && !waitBlocked {
 		if response.PrivateScreen {
 			state.PrivateScreenToolNames = append(state.PrivateScreenToolNames, "wait")
 		}
@@ -1008,6 +1009,13 @@ func (e *ReasoningEngine) replyFromPlannerContent(ctx context.Context, content s
 	}}
 	if result.Success {
 		e.visibleReply = true
+		if failed := FailedSupplementItems(result.Metadata); failed != "" {
+			notice := "上一轮回复正文已发送，未发送的补充内容：" + failed + "。"
+			if state.Response.PrivateScreen {
+				notice = "上一轮回复正文已发送，部分补充内容未发送。"
+			}
+			runtime.AppendHistory(ContextMessage{Role: RoleReference, Source: SourceReference, Content: notice, Timestamp: nowTime(), SessionID: runtime.SessionID(), Metadata: map[string]any{"display_prefix": "[回复发送回执]"}})
+		}
 		state.CycleEnd = CycleEnd{Reason: "planner_reply_end", Detail: "回复完成，已结束本轮思考。"}
 		return
 	}
@@ -1123,7 +1131,8 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 				Success:  false,
 				Message:  "被动式 replyer 不调用 reply；决定发言时请直接输出回复指导，不要调用工具。",
 			}
-
+		} else if call.Name == "wait" && runtime.BuiltinToolBlocked("wait") {
+			result = ToolExecutionResult{ToolName: "wait", Message: "当前会话不可用工具：wait"}
 		} else if e.repeatedToolCall(call) {
 			result = ToolExecutionResult{ToolName: call.Name, Content: fmt.Sprintf("本轮已连续使用相同参数调用 %s 超过上限，请勿重复查询；请立即根据现有信息回复用户，或调用 wait 结束本轮。", call.Name)}
 		} else if runtime.opts.Tools != nil {

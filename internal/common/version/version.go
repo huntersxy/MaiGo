@@ -7,9 +7,9 @@ import (
 
 const (
 	// Baseline 对齐 ../MaiBot/pyproject.toml 的 project.version
-	Baseline = "1.4.10"
-	// RequiredWebUIVersion 对齐 MaiBot 1.4.10 的 maibot-dashboard==1.10.10
-	RequiredWebUIVersion = "1.10.10"
+	Baseline = "1.4.11"
+	// RequiredWebUIVersion 对齐 MaiBot 1.4.11 的 maibot-dashboard==1.10.11
+	RequiredWebUIVersion = "1.10.11"
 )
 
 // Build 是构建时注入的应用版本，开发构建使用 dev

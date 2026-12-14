@@ -75,12 +75,35 @@ func (p AgentChatPolicy) Allows(tc *ToolContext) bool {
 	return allowed
 }
 
+// CanResetSession 对齐 provider._can_reset_session：仅 Agent 自身或显式在 allow_users 白名单内的私聊允许重置
+func (p AgentChatPolicy) CanResetSession(tc *ToolContext) bool {
+	if tc != nil && strings.TrimSpace(tc.SessionID) != "" && tc.SessionID == p.AgentID {
+		return true
+	}
+	if tc == nil || tc.ConversationKind == "group" || len(p.AllowUsers) == 0 {
+		return false
+	}
+	if tc.TargetID == 0 {
+		return false
+	}
+	scoped := localoperator.BuildScopedUserID(tc.Platform, strconv.FormatInt(tc.TargetID, 10))
+	if scoped == "" {
+		return false
+	}
+	_, allowed := localoperator.NormalizeOperatorPermissions(p.AllowUsers)[scoped]
+	return allowed
+}
+
 // AgentChatToolVisible 对齐 list_tools 的白名单过滤：不允许时工具不出现在可见列表
 func AgentChatToolVisible(ctx context.Context, name string, policy AgentChatPolicy) bool {
 	if !agentfiles.IsAgentChatTool(name) {
 		return true
 	}
-	return policy.Allows(GetToolContext(ctx))
+	tc := GetToolContext(ctx)
+	if name == "agent_reset_session" {
+		return policy.CanResetSession(tc)
+	}
+	return policy.Allows(tc)
 }
 
 // agentFileTool 同时承载 agent_* 与 files_* 两类工具，分发时按来源字段区分
@@ -193,7 +216,11 @@ func (t *agentFileTool) invoke(ctx context.Context, arguments string) agentfiles
 	}
 	var host agentfiles.Host
 	if tc != nil {
-		if !t.policy.Allows(tc) {
+		if t.spec.Name == "agent_reset_session" {
+			if !t.policy.CanResetSession(tc) {
+				return agentfiles.Result{Failed: true, ErrorMessage: "当前聊天没有重置独立 Agent 会话的权限。"}
+			}
+		} else if !t.policy.Allows(tc) {
 			return agentfiles.Result{Failed: true, ErrorMessage: "当前聊天没有指挥外接 Agent 的权限。"}
 		}
 		host = tc.AgentFilesHost

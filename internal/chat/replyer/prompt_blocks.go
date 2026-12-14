@@ -165,13 +165,28 @@ func (b *PromptBuilder) BuildReplyAttachmentPrompt(history []ChatMessage, target
 		}
 		lines = append(lines, "当前文字回复后还会另外发送图片"+joinChineseItems(targets)+"。")
 	}
-	if emoji := strings.TrimSpace(stringValue(replyToolArgs["attach_emoji"])); emoji != "" {
-		lines = append(lines, fmt.Sprintf("当前文字回复后还会单独发送已选中的第 %s 号表情包，无需在正文中输出序号。", emoji))
+	if hasAttachEmoji(replyToolArgs["attach_emoji"]) {
+		lines = append(lines, "当前文字回复后还会单独发送一张配套表情包，无需在正文中描写表情包或输出编号。")
 	}
 	if len(lines) == 0 {
 		return "", nil
 	}
 	return b.LoadPrompt("reply_attachments", map[string]string{"attachments": strings.Join(lines, "\n")})
+}
+
+func hasAttachEmoji(raw any) bool {
+	switch value := raw.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(value) != ""
+	case map[string]any:
+		return len(value) > 0
+	case map[string]string:
+		return len(value) > 0
+	default:
+		return strings.TrimSpace(stringValue(raw)) != ""
+	}
 }
 
 func attachmentImagesFromArgs(raw any) []AttachmentImage {

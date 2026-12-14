@@ -31,15 +31,15 @@ wheels = [
 
 [[package]]
 name = "maibot-plugin-sdk"
-version = "2.23.0"
+version = "2.24.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgpack" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8c/0b/c2ade2ac8bf8ae826914ff13321075b003f43a8b16bd219315fb79b5300f/maibot_plugin_sdk-2.23.0.tar.gz", hash = "sha256:fc83c52cb281477b1f3c940e86a6e0dd50bb15f3af9d478cbbe7cb1b6504ff6c", size = 148594, upload-time = "2026-11-14T11:01:47.151Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d7/ac/fbe6674b3379505a71b948f9ce4155aebfe979aa32437400522ab7f15176/maibot_plugin_sdk-2.24.0.tar.gz", hash = "sha256:076ac2118f6b9496f39c93969530e2fdeec42dff66584716d85985417fde4882", size = 149523, upload-time = "2026-12-09T03:01:55.508Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/a7/66cf31c2eee50ec6320285e2833ecc81850971545fde9373f30d1d608ad2/maibot_plugin_sdk-2.23.0-py3-none-any.whl", hash = "sha256:68c29e1986bebe94211d1e0e543ea36f6363b29f9976e51d4badc72e9b2de4a8", size = 122957, upload-time = "2026-11-14T11:01:45.663Z" },
+    { url = "https://files.pythonhosted.org/packages/08/b3/df1da22c1c1c427a90d0b4f32c65b137211dd8abc4031b6be81745fb9c59/maibot_plugin_sdk-2.24.0-py3-none-any.whl", hash = "sha256:912e09282938f1375f085f4957b07691c1bf7680019a8134e75e5455c9068ed4", size = 123339, upload-time = "2026-12-09T03:01:54.127Z" },
 ]
 
 [[package]]
@@ -61,7 +61,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "maibot-plugin-sdk", specifier = "==2.23.0" },
+    { name = "maibot-plugin-sdk", specifier = "==2.24.0" },
     { name = "packaging", specifier = ">=23" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "tomli-w", specifier = ">=1.0" },

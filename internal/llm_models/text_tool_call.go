@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cloudwego/eino/schema"
+	einojsonschema "github.com/eino-contrib/jsonschema"
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -1097,6 +1098,91 @@ func RecoverTextToolCalls(
 	copied := *message
 	copied.ContentBlocks = output
 	return &copied, nil
+}
+
+// DiscoveredToolInfosFromContext 从成功的 tool_search 结果中提取临时可用工具定义
+func DiscoveredToolInfosFromContext(items []ContextItem, existing []*schema.ToolInfo) []*schema.ToolInfo {
+	searchCallIDs := map[string]struct{}{}
+	for _, item := range items {
+		if item.Type == ContextItemFunctionCall && item.ToolCall != nil && item.ToolCall.FuncName == "tool_search" && item.ToolCall.CallID != "" {
+			searchCallIDs[item.ToolCall.CallID] = struct{}{}
+		}
+	}
+	if len(searchCallIDs) == 0 {
+		return existing
+	}
+	known := make(map[string]struct{}, len(existing))
+	for _, tool := range existing {
+		if tool != nil {
+			known[tool.Name] = struct{}{}
+		}
+	}
+	discovered := make(map[string]*schema.ToolInfo)
+	for _, item := range items {
+		if item.Type != ContextItemFunctionCallOutput || !item.Success {
+			continue
+		}
+		if _, ok := searchCallIDs[item.CallID]; !ok {
+			continue
+		}
+		if item.ToolName != "" && item.ToolName != "tool_search" {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(item.Output), &payload); err != nil {
+			continue
+		}
+		if payload["status"] != "loaded" {
+			continue
+		}
+		entries, _ := payload["tools"].([]any)
+		for _, raw := range entries {
+			entry, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if _, duplicate := known[name]; duplicate {
+				continue
+			}
+			params, _ := entry["parameters"].(map[string]any)
+			if params == nil {
+				params = map[string]any{"type": "object", "properties": map[string]any{}}
+			} else if params["type"] != "object" {
+				continue
+			}
+			encoded, err := json.Marshal(params)
+			if err != nil {
+				continue
+			}
+			parameterSchema := &einojsonschema.Schema{}
+			if err := json.Unmarshal(encoded, parameterSchema); err != nil {
+				continue
+			}
+			description, _ := entry["description"].(string)
+			if strings.TrimSpace(description) == "" {
+				description = name
+			}
+			discovered[name] = &schema.ToolInfo{
+				Name:        name,
+				Desc:        description,
+				ParamsOneOf: schema.NewParamsOneOfByJSONSchema(parameterSchema),
+			}
+		}
+	}
+	if len(discovered) == 0 {
+		return existing
+	}
+	merged := make([]*schema.ToolInfo, 0, len(existing)+len(discovered))
+	merged = append(merged, existing...)
+	for _, tool := range discovered {
+		merged = append(merged, tool)
+	}
+	return merged
 }
 
 // NormalizeTextToolResponse 统一响应入口：恢复正文与推理中的文本工具调用

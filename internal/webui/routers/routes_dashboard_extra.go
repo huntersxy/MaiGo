@@ -20,6 +20,11 @@ func mountBotAccountRoutes(api chi.Router, d Deps) {
 func mountAgentRoutes(api chi.Router, d Deps) {
 	api.Get("/agent", d.handleAgentStatus)
 	api.Post("/agent/control", d.handleAgentControl)
+	api.Post("/agent/cancel", d.handleAgentCancel)
+	api.Post("/agent/sessions/reset", d.handleAgentSessionReset)
+	api.Post("/agent/permissions/respond", d.handleAgentPermissionRespond)
+	api.Post("/agent/sessions/mode", d.handleAgentSessionMode)
+	api.Post("/agent/sessions/config", d.handleAgentSessionConfig)
 	api.Get("/agent/events", d.handleAgentEvents)
 	api.Post("/agent/message", d.handleAgentMessage)
 }

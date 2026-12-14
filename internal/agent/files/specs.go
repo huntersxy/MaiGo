@@ -65,10 +65,29 @@ var agentSpecs = []Spec{
 	},
 	{
 		Name:        "agent_status",
-		Description: "查看 Agent 后端及运行状态。",
+		Description: "查看独立 Agent 运行状态、各聊天会话、当前与排队任务及待审批权限。",
 		Schema:      objectSchema(map[string]any{}, []string{}),
 		Deferred:    true,
 		Provider:    ProviderAgent,
+	},
+	{
+		Name:        "agent_cancel",
+		Description: "取消独立 Agent 的排队任务或正在执行的回合。普通聊天仅可取消本聊天发起的任务。",
+		Schema: objectSchema(map[string]any{
+			"task_id":   stringProperty("可选，要取消的任务 ID。"),
+			"scope_key": stringProperty("可选，要取消的会话键。"),
+		}, []string{}),
+		Deferred: true,
+		Provider: ProviderAgent,
+	},
+	{
+		Name:        "agent_reset_session",
+		Description: "重置指定聊天的独立 Agent 会话（清空外部会话绑定，下次任务重新建立新会话）。仅限独立 Agent 或白名单私聊。",
+		Schema: objectSchema(map[string]any{
+			"scope_key": stringProperty("可选，要重置的会话键；普通私聊留空即重置当前会话。"),
+		}, []string{}),
+		Deferred: true,
+		Provider: ProviderAgent,
 	},
 	{
 		Name:        "agent_chats",
@@ -106,10 +125,12 @@ func Lookup(name string) (Spec, bool) {
 	return Spec{}, false
 }
 
-// AgentChatTools 是普通聊天可见的 agent 工具，对应 Python CHAT_TOOLS
-func AgentChatTools() []string { return []string{"agent_talk", "agent_status"} }
+// AgentChatTools 是普通聊天可见的 agent 工具，对应 Python CHAT_TOOLS + agent_reset_session（由权限策略按会话控制可见性）
+func AgentChatTools() []string {
+	return []string{"agent_talk", "agent_status", "agent_cancel", "agent_reset_session"}
+}
 
-// IsAgentChatTool 判断普通聊天是否可用该 agent 工具
+// IsAgentChatTool 判断普通聊天是否可能访问该 agent 工具
 func IsAgentChatTool(name string) bool {
-	return name == "agent_talk" || name == "agent_status"
+	return name == "agent_talk" || name == "agent_status" || name == "agent_cancel" || name == "agent_reset_session"
 }

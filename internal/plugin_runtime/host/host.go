@@ -62,6 +62,9 @@ type Host struct {
 	pythonBridge        PythonBridgeController
 	pluginRevision      map[string]uint64
 	hooks               *hooks.Registry
+	builtinBlockMu      sync.RWMutex
+	builtinBlocks       map[string]map[string]BuiltinToolBlockRule
+	builtinToolNames    map[string]struct{}
 	hookSpecs           *hooks.SpecRegistry
 	components          *ComponentRegistry
 	authorization       *CapabilityAuthorization

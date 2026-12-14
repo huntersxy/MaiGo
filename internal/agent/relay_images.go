@@ -7,14 +7,22 @@ package agent
 // relay_images，并以组件形式交给传话链路。
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 
 	"MaiGo/internal/common/media"
 )
@@ -160,6 +168,10 @@ func saveRelayImage(workspace string, data []byte, mime string) (RelayImage, err
 	if len(data) == 0 {
 		return RelayImage{}, fmt.Errorf("图片内容为空")
 	}
+	suffix, err := verifyImageFormat(data, mime)
+	if err != nil {
+		return RelayImage{}, err
+	}
 	// 对齐 Python ImageComponent: sha256(binary_data).hexdigest()
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
@@ -167,7 +179,6 @@ func saveRelayImage(workspace string, data []byte, mime string) (RelayImage, err
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return RelayImage{}, fmt.Errorf("创建传话图片目录失败: %w", err)
 	}
-	suffix := mimeSubtype(mime, data)
 	path := filepath.Join(folder, hash+"."+suffix)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return RelayImage{}, fmt.Errorf("写入传话图片失败: %w", err)
@@ -179,7 +190,26 @@ func saveRelayImage(workspace string, data []byte, mime string) (RelayImage, err
 	}, nil
 }
 
-// ResolveAgentImagePath 对齐 AgentService.image_path：路径必须落在 agentWorkspace 内
+func verifyImageFormat(data []byte, mime string) (string, error) {
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("传话附图不是有效的图片文件: %w", err)
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "jpeg", "jpg":
+		return "jpg", nil
+	case "png", "gif", "webp", "bmp":
+		return format, nil
+	default:
+		if sub := mimeSubtype(mime, data); sub != "" {
+			return sub, nil
+		}
+		return "png", nil
+	}
+}
+
+// ResolveAgentImagePath 对齐 AgentService.image_path：解析符号链接并校验路径落在 agentWorkspace 内
 func ResolveAgentImagePath(reference, agentWorkspace string) (string, error) {
 	reference = strings.TrimSpace(reference)
 	if reference == "" {
@@ -189,33 +219,13 @@ func ResolveAgentImagePath(reference, agentWorkspace string) (string, error) {
 	if workspace == "" {
 		return "", fmt.Errorf("Agent 工作区未配置")
 	}
-	base, err := filepath.Abs(workspace)
-	if err != nil {
-		return "", err
+	base, ok := canonicalPathForContainment(workspace, "")
+	if !ok {
+		return "", fmt.Errorf("Agent 工作区路径无效")
 	}
 	raw := filepath.FromSlash(strings.ReplaceAll(reference, "\\", "/"))
-	path := raw
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return ensureUnderWorkspace(base, path)
-}
-
-func ensureUnderWorkspace(workspace, path string) (string, error) {
-	base, err := filepath.Abs(workspace)
-	if err != nil {
-		return "", err
-	}
-	target, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(base, target)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == ".." {
+	target, ok := canonicalPathForContainment(raw, base)
+	if !ok || !pathIsRelativeTo(target, base) {
 		return "", fmt.Errorf("附图必须位于当前 Agent 工作目录。")
 	}
 	return target, nil

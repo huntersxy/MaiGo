@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0" }
 dependencies = [
-    "maibot-plugin-sdk==2.23.0",
+    "maibot-plugin-sdk==2.24.0",
     "pydantic>=2.7",
     "packaging>=23",
     "tomli-w>=1.0",

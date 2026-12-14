@@ -18,8 +18,8 @@
   - `builtin.chinese-typo`（`plugins/built_in/chinese_typo/`）：注册 `maisaka.reply.after_split` 与 `maisaka.replyer.before_request` Hook。
   - `builtin.plugin-management`：在 `NewHost()` 注册 `/pm`（`/插件管理`）命令兜底。
   - 三类进程内适配器：`qq_official`、`telegram`、`weixin_clawbot`，详见 [ADAPTERS.md](./ADAPTERS.md)。
-- **`go_native`**：遵循 `MaiGo/plugins/sdk` 的 `ContractVersion = "2.23.0"` 与 `WireVersion = 1`；宿主通过 `artifact.Prepare` 校验目标平台并缓存可执行文件，再由 `artifact.Process` 拉起。
-- **`python_bridge`**：直接运行遵循 `maibot-plugin-sdk 2.23.0` 契约的 `plugin.py` 及其 PyPI 依赖；宿主不再解析或转译 Python 源码，也不再调用宿主侧 `pip`/`uv`。
+- **`go_native`**：遵循 `MaiGo/plugins/sdk` 的 `ContractVersion = "2.24.0"` 与 `WireVersion = 1`；宿主通过 `artifact.Prepare` 校验目标平台并缓存可执行文件，再由 `artifact.Process` 拉起。
+- **`python_bridge`**：直接运行遵循 `maibot-plugin-sdk 2.24.0` 契约的 `plugin.py` 及其 PyPI 依赖；宿主不再解析或转译 Python 源码，也不再调用宿主侧 `pip`/`uv`。
 
 ---
 

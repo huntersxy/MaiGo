@@ -68,6 +68,26 @@ func PrepareDeepseekAudio(data []byte) (AudioFile, error) {
 	return AudioFile{Name: "audio.wav", Data: wavBytes, MimeType: "audio/wav"}, nil
 }
 
+// PrepareChatCompletionsAudio 准备 Chat Completions input_audio 接受的 WAV 或 MP3
+func PrepareChatCompletionsAudio(data []byte) (AudioFile, error) {
+	extension, _ := utils.DetectAudioFormat(data)
+	switch extension {
+	case "wav":
+		return AudioFile{Name: "audio.wav", Data: data, MimeType: "audio/wav"}, nil
+	case "mp3":
+		return AudioFile{Name: "audio.mp3", Data: data, MimeType: "audio/mp3"}, nil
+	}
+	pcm, err := decodeAudioToPCMS16LE(data, 301*time.Second)
+	if err != nil {
+		return AudioFile{}, err
+	}
+	wavBytes, err := encodePCMS16WAV(pcm, 16000, 1)
+	if err != nil {
+		return AudioFile{}, err
+	}
+	return AudioFile{Name: "audio.wav", Data: wavBytes, MimeType: "audio/wav"}, nil
+}
+
 type pcmWAVHeader struct {
 	frames      int
 	sampleRate  int

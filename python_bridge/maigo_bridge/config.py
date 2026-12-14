@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SDK_CONTRACT_VERSION = "2.23.0"
+SDK_CONTRACT_VERSION = "2.24.0"
 
 
 class ConfigError(ValueError):

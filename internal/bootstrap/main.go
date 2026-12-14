@@ -86,6 +86,9 @@ func newMessageService(db *gorm.DB, selfID int64, botName string) *botservices.M
 }
 
 func Run() {
+	if len(os.Args) >= 2 && os.Args[1] == agent.MCPStdioBridgeFlag {
+		os.Exit(agent.RunMCPStdioBridge())
+	}
 	os.Exit(runMain())
 }
 
@@ -604,6 +607,7 @@ func runWorker(boot config.Bootstrap, startup *startupLifecycle, shutdownSignal 
 
 	pluginProjectRoot := strings.TrimSpace(os.Getenv("MAIBOT_PLUGIN_PROJECT_ROOT"))
 	pluginHost := pluginruntime.NewHost()
+	pluginHost.SetBuiltinToolNames(tools.MaisakaToolSpecNames())
 	pluginHost.SetInstanceRoot(pluginruntime.ResolveInstanceRoot())
 	pluginRuntimeSettings := func() pluginruntime.RuntimeSettings {
 		if instHolder == nil || instHolder.Config() == nil {
@@ -2410,6 +2414,20 @@ func acpConfigFromBot(raw maibotcfg.AgentConfig) agent.Config {
 	if strings.TrimSpace(raw.DesktopManifest) != "" {
 		cfg.DesktopManifest = raw.DesktopManifest
 	}
+	if raw.SessionScope == string(agent.SessionScopeShared) && cfg.Connection != agent.ConnectionDSHDesktop {
+		cfg.SessionScope = agent.SessionScopeShared
+	} else {
+		cfg.SessionScope = agent.SessionScopePerChat
+	}
+	if cfg.Connection == agent.ConnectionDSHDesktop {
+		cfg.SessionScope = agent.SessionScopeShared
+	}
+	if raw.MaxChatSessions > 0 {
+		cfg.MaxChatSessions = raw.MaxChatSessions
+	}
+	if raw.MaxConcurrentTurns > 0 {
+		cfg.MaxConcurrentTurns = raw.MaxConcurrentTurns
+	}
 	if strings.TrimSpace(raw.AcpCommand) != "" {
 		cfg.ACPCommand = raw.AcpCommand
 	}
@@ -2428,6 +2446,12 @@ func acpConfigFromBot(raw maibotcfg.AgentConfig) agent.Config {
 	cfg.ACPModel = raw.AcpModel
 	if raw.AcpTimeout > 0 {
 		cfg.ACPTimeoutSec = raw.AcpTimeout
+	}
+	cfg.TurnTimeoutSec = raw.AcpTurnTimeout
+	cfg.IdleTimeoutSec = raw.AcpIdleTimeout
+	cfg.ApprovalTimeoutSec = raw.AcpApprovalTimeout
+	if policy := agent.NormalizePermissionPolicy(raw.AcpPermissionPolicy); policy != "" {
+		cfg.PermissionPolicy = policy
 	}
 	return cfg
 }
@@ -2450,7 +2474,7 @@ func startACPAgentService(holder *maibotcfg.InstanceHolder, promptMgr *prompt.Ma
 		opts.RenderPrompt = promptMgr.Render
 	}
 	if maiAgent != nil {
-		opts.Profile = maiAgent.BotName()
+		opts.Profile = buildACPProfileJSON(instCfg, maiAgent)
 		name := maiAgent.BotName()
 		var mem *memory.Manager
 		if host, ok := agentHost.(*acpAgentHost); ok && host != nil {
@@ -2459,9 +2483,26 @@ func startACPAgentService(holder *maibotcfg.InstanceHolder, promptMgr *prompt.Ma
 				name = host.name
 			}
 		}
+		if mem != nil {
+			sessions := chatsession.NewManager(mem.GetDB())
+			opts.ResolveChatName = func(chatID string) string {
+				chatID = strings.TrimSpace(chatID)
+				if chatID == "" {
+					return ""
+				}
+				record, err := sessions.GetExistingBySessionID(context.Background(), chatID)
+				if err != nil || record == nil {
+					return ""
+				}
+				return chatsession.DisplayName(record)
+			}
+		}
 		render := opts.RenderPrompt
 		opts.ReportFailure = func(target string, taskIDs []string, errMsg string) {
 			reportACPFailure(maiAgent, mem, render, name, target, taskIDs, errMsg)
+		}
+		opts.ReportApprovalPending = func(target, title string, timeoutSec float64) {
+			reportACPApprovalPending(maiAgent, mem, name, target, title, timeoutSec)
 		}
 	}
 	service := agent.NewService(acpConfigFromBot(instCfg.Bot.Agent), opts)
@@ -2500,27 +2541,37 @@ func wireACPAgentReload(holder *maibotcfg.InstanceHolder, service *agent.Service
 		if cfg == nil {
 			return
 		}
-		service.SetProfile(profileForACPReload(maiAgent))
+		service.SetProfile(buildACPProfileJSON(cfg, maiAgent))
 		next := acpConfigFromBot(cfg.Bot.Agent)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if !next.Enabled {
-			if err := service.Stop(ctx); err != nil {
-				zap.L().Warn("外部 ACP Agent 关闭失败", zap.Error(err))
-			}
-			return
-		}
 		if err := service.Reload(ctx, next); err != nil {
-			zap.L().Warn("外部 ACP Agent 配置热重载失败，保留旧连接", zap.Error(err))
+			zap.L().Warn("外部 ACP Agent 配置热重载失败", zap.Error(err))
 		}
 	})
 }
 
-func profileForACPReload(maiAgent *maisaruntime.Agent) string {
-	if maiAgent == nil {
-		return ""
+func buildACPProfileJSON(cfg *maibotcfg.InstanceConfig, maiAgent *maisaruntime.Agent) string {
+	nickname := ""
+	personality := ""
+	if cfg != nil {
+		nickname = strings.TrimSpace(cfg.Bot.Bot.Nickname)
+		personality = strings.TrimSpace(cfg.Bot.Personality.Personality)
 	}
-	return maiAgent.BotName()
+	if nickname == "" && maiAgent != nil {
+		nickname = strings.TrimSpace(maiAgent.BotName())
+	}
+	if nickname == "" {
+		nickname = "麦麦"
+	}
+	raw, err := sonic.ConfigStd.Marshal(map[string]any{
+		"nickname":    nickname,
+		"personality": personality,
+	})
+	if err != nil {
+		return nickname
+	}
+	return string(raw)
 }
 
 // resolveMemorixBackend 解析后端选择，默认 auto 以原生内核优先

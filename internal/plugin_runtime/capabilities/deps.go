@@ -72,6 +72,8 @@ type PluginSendRequest struct {
 type PluginSendResult struct {
 	Sent      bool
 	MessageID string
+	// PostDeliveryErrors 平台确认送达后未完成的处理步骤
+	PostDeliveryErrors []string
 }
 
 // PluginSendPort 由主程序发送服务实现（MaiBot: src.services.send_service）

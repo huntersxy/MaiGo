@@ -204,7 +204,7 @@ Python 的 `@router.get("")` / `@router.post("")` 生成的是无尾斜杠路径
 | 子 prefix | Go 状态 |
 | --- | --- |
 | `/bot-accounts` | **done**（经 `BotAccountService` 列表/禁用/恢复/删除；生产由 `core/app.go` 注入服务 + `BotAccountOnline`；nil 服务 → 503） |
-| `/agent` | **done**（可注入 `Deps.ACPAgent`：status/control/events/message；未接线时 status 200 disabled、control 409、events 200 disabled、message 空 422/未启动 409；events 的 `queued`/`pending` 对齐 Python inbox / backend.Pending） |
+| `/agent` | **done**（可注入 `Deps.ACPAgent`：status/control/cancel/sessions/reset/permissions/respond/sessions/mode/sessions/config/events/message；未接线时 status 200 disabled、control 409、events 200 disabled、message 空 422/未启动 409；按聊天流隔离会话，tasks/sessions/pending_permissions 与 Python tracker 字段对齐） |
 
 ## `/api/webui/statistics`（`routers/statistics.py`）
 

@@ -24,7 +24,7 @@ type modelUpgradeStep struct {
 }
 
 // UpgradeRegistry 按版本区间注册顺序升级步骤
-// 完整 Python config_upgrade_hooks.py 对等迁移见 registerDefaultUpgrades（bot 8.10.11–8.15.62）
+// 完整 Python config_upgrade_hooks.py 对等迁移见 registerDefaultUpgrades（bot 8.10.11–8.16.46）
 type UpgradeRegistry struct {
 	botSteps   []botUpgradeStep
 	modelSteps []modelUpgradeStep

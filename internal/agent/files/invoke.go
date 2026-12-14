@@ -29,6 +29,8 @@ type Host interface {
 	AgentStatus(ctx context.Context) (map[string]any, []Image, error)
 	AgentChats(ctx context.Context) ([]map[string]any, error)
 	AgentRecent(ctx context.Context, target string, limit int) (map[string]any, error)
+	AgentCancel(ctx context.Context, taskID, scopeKey string) (map[string]any, error)
+	AgentResetSession(ctx context.Context, scopeKey string) (map[string]any, error)
 }
 
 // Invoke 按工具名执行并返回统一结果
@@ -48,6 +50,10 @@ func Invoke(ctx context.Context, name string, args map[string]any, host Host) Re
 		return invokeAgentChats(ctx, host)
 	case "agent_recent":
 		return invokeAgentRecent(ctx, args, host)
+	case "agent_cancel":
+		return invokeAgentCancel(ctx, args, host)
+	case "agent_reset_session":
+		return invokeAgentResetSession(ctx, args, host)
 	default:
 		return failure(fmt.Sprintf("未知工具: %s", name))
 	}
@@ -90,6 +96,25 @@ func invokeAgentRecent(ctx context.Context, args map[string]any, host Host) Resu
 	target := stringArg(args, "target")
 	limit := intArg(args, "limit", 20)
 	payload, err := host.AgentRecent(ctx, target, limit)
+	if err != nil {
+		return failure(err.Error())
+	}
+	return success(payload, nil)
+}
+
+func invokeAgentCancel(ctx context.Context, args map[string]any, host Host) Result {
+	taskID := stringArg(args, "task_id")
+	scopeKey := stringArg(args, "scope_key")
+	payload, err := host.AgentCancel(ctx, taskID, scopeKey)
+	if err != nil {
+		return failure(err.Error())
+	}
+	return success(payload, nil)
+}
+
+func invokeAgentResetSession(ctx context.Context, args map[string]any, host Host) Result {
+	scopeKey := stringArg(args, "scope_key")
+	payload, err := host.AgentResetSession(ctx, scopeKey)
 	if err != nil {
 		return failure(err.Error())
 	}

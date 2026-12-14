@@ -1,6 +1,6 @@
 # python_bridge
 
-MaiGo 的独立 Python 插件运行时。它通过长度前缀 JSON 双向帧通道（UDS / TCP+TLS）主动拨号到 MaiGo 主核，在同一进程内承载遵循 `maibot-plugin-sdk 2.23.0` 契约的 Python 插件。
+MaiGo 的独立 Python 插件运行时。它通过长度前缀 JSON 双向帧通道（UDS / TCP+TLS）主动拨号到 MaiGo 主核，在同一进程内承载遵循 [锁定 SDK](pyproject.toml) 契约的 Python 插件。
 
 ## 运行模式
 
@@ -24,8 +24,8 @@ uv run maigo-bridge \
 
 ```sh
 cd python_bridge
-uv sync
-uv run pytest
+uv sync --locked --no-dev
+uv run --locked maigo-bridge --help
 ```
 
 ## 目录

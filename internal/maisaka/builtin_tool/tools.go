@@ -145,6 +145,8 @@ type ToolContext struct {
 	// PlannerMessageSteering 对齐 chat.reply_timing.planner_message_steering，控制 wait 结果文案
 	PlannerMessageSteering bool
 	InjectSearchedTools    bool
+	// BlockedBuiltinTools 当前会话被插件禁用的内置工具名；未接入插件规则时为 nil
+	BlockedBuiltinTools map[string]struct{}
 	// BotName 当前实例 bot.nickname，用于 reply 回执文案
 	BotName string
 	// UseVectorExpression 对齐 expression.use_vector_expression，控制 reply 是否暴露 expression_intent

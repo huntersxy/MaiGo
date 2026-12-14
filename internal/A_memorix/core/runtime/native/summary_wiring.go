@@ -60,14 +60,14 @@ func (r *Runtime) newSummaryImporter() *utils.SummaryImporter {
 	}
 	store := summaryStoreAdapter{store: r.metadataStore}
 	options := utils.SummaryImporterOptions{
-		Store:         store,
-		VectorStore:   &webImportVectorAdapter{inner: r.paragraphPoolStore()},
-		GraphStore:    &webImportGraphAdapter{inner: r.graphStore},
-		Embedding:     &webImportEmbeddingAdapter{inner: r.embeddingManager},
-		LLM:           r.llmGateway,
-		Messages:      r.messageSource,
-		IdentityStore: summaryIdentityStoreAdapter{store: r.metadataStore},
-		IdentityHost:  r.newSummaryIdentityHost(),
+		Store:               store,
+		VectorStore:         &webImportVectorAdapter{inner: r.paragraphPoolStore()},
+		GraphStore:          &webImportGraphAdapter{inner: r.graphStore},
+		Embedding:           &webImportEmbeddingAdapter{inner: r.embeddingManager},
+		LLM:                 r.llmGateway,
+		Messages:            r.messageSource,
+		IdentityStore:       summaryIdentityStoreAdapter{store: r.metadataStore},
+		IdentityHost:        r.newSummaryIdentityHost(),
 		Prompt:              r.summaryPrompt(),
 		DeduplicatorFactory: r.summaryDedupFactory(store),
 		PluginConfig:        r.kernel.Config(),

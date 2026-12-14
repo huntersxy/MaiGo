@@ -164,6 +164,7 @@ func RegisterHostCapabilities(host *Host, deps HostCapabilityDeps) ([]string, er
 	}
 	reg = append(reg,
 		registration{capnames.CapToolGetDefinitions, makeToolDefinitionsHandler(host)},
+		registration{capnames.CapToolManageBuiltinBlocks, makeBuiltinToolBlocksHandler(host)},
 		registration{capnames.CapComponentGetAllPlugins, makeComponentGetAllPluginsHandler(host)},
 		registration{capnames.CapComponentGetPluginInfo, makeComponentGetPluginInfoHandler(host)},
 		registration{capnames.CapComponentGetPluginConfigSchema, makeComponentGetPluginConfigSchemaHandler(host)},

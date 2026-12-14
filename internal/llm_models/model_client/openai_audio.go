@@ -40,6 +40,23 @@ func (t *openAIAudioTranscriber) Transcribe(ctx context.Context, req AudioTransc
 	}
 
 	extra := mergeAnyMaps(t.client.cfg.ExtraParams, req.ExtraParams)
+	protocolName := normalizeASRProtocolName(extra["asr_protocol"])
+	customPath, customErr := normalizeRelativeEndpoint(extra["audio_transcription_path"], "audio_transcription_path")
+	if customErr != nil {
+		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, nil, &ParseError{Message: customErr.Error(), Err: customErr})
+	}
+	if extra["asr_protocol"] != nil && protocolName != "openai" && protocolName != "deepseek" && protocolName != "chat_completions" {
+		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, nil, &ParseError{Message: "无效的 asr_protocol，请使用 openai、deepseek 或 chat_completions"})
+	}
+	auto := protocolName == "" && customPath == ""
+	deepseek := protocolName == "deepseek" || (auto && t.client.cfg.ModelType == "asr" && strings.TrimSpace(t.client.model) == "deepseek-asr")
+	mimo := protocolName == "chat_completions" || (auto && matchesMimoASRModel(t.client.cfg.BaseURL, t.client.cfg.ModelType, t.client.model))
+	stripASRForeignExtraKeys(extra)
+	if mimo {
+		return t.transcribeViaChatCompletions(ctx, recorder, started, req, extra, audioBytes, customPath)
+	}
+	delete(extra, "asr_protocol")
+	delete(extra, "audio_transcription_path")
 	overrides := splitAudioTranscriptionOverrides(extra)
 	formBody := map[string]any{}
 	for key, value := range overrides.body {
@@ -50,11 +67,12 @@ func (t *openAIAudioTranscriber) Transcribe(ctx context.Context, req AudioTransc
 		formBody[key] = value
 	}
 
-	deepseek := t.client.cfg.ModelType == "asr" && strings.TrimSpace(t.client.model) == "deepseek-asr"
 	endpoint := openAIAudioTranscriptionsPath
 	operation := "audio.transcriptions.create"
 	uploadName, uploadData := "audio.wav", audioBytes
+	modelName := t.client.model
 	if deepseek {
+		modelName = ""
 		endpoint = resolveDeepseekASREndpoint(t.client.baseURL)
 		operation = "deepseek.tools.asr"
 		prepared, err := PrepareDeepseekAudio(audioBytes)
@@ -65,7 +83,10 @@ func (t *openAIAudioTranscriber) Transcribe(ctx context.Context, req AudioTransc
 	} else if t.client.cfg.ModelType == "asr" {
 		uploadName = TranscriptionFilename(audioBytes)
 	}
-	body, contentType, err := buildAudioTranscriptionForm(t.client.model, uploadName, uploadData, formBody)
+	if customPath != "" {
+		endpoint = customPath
+	}
+	body, contentType, err := buildAudioTranscriptionForm(modelName, uploadName, uploadData, formBody)
 	if err != nil {
 		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, nil, err)
 	}
@@ -178,8 +199,10 @@ func buildAudioTranscriptionForm(modelName, fileName string, audio []byte, body 
 	}
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
-	if err := writer.WriteField("model", modelName); err != nil {
-		return nil, "", err
+	if modelName != "" {
+		if err := writer.WriteField("model", modelName); err != nil {
+			return nil, "", err
+		}
 	}
 	part, err := writer.CreateFormFile("file", fileName)
 	if err != nil {

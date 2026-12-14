@@ -12,8 +12,8 @@ package model_client
 // MaiBot 原版实现为准。
 
 import (
-	"bytes"
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"

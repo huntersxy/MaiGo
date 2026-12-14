@@ -24,6 +24,20 @@ func (a *Agent) injectSearchedTools() bool {
 	return bot != nil && bot.Capabilities.ToolSearchInjectTopLevel
 }
 
+// stripAssistantMessages 对齐 capabilities.strip_assistant_messages
+func (a *Agent) stripAssistantMessages() bool {
+	bot := a.instanceBotConfig()
+	return bot != nil && bot.Capabilities.StripAssistantMessages
+}
+
+// blockedBuiltinTools 返回插件为当前会话禁用的内置工具名
+func (a *Agent) blockedBuiltinTools(kind string, targetID int64, sessionID string, isGroup bool) map[string]struct{} {
+	if a == nil || a.pluginHost == nil {
+		return nil
+	}
+	return a.pluginHost.BlockedBuiltinTools(a.conversationPlatform(kind, targetID), sessionID, isGroup)
+}
+
 // instanceBotConfig 返回当前 MaiBot 实例 bot 配置；无 InstanceHolder 时为 nil
 func (a *Agent) instanceBotConfig() *maibotcfg.BotConfigFile {
 	if a == nil {

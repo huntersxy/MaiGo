@@ -119,7 +119,8 @@ const (
 	CapFrequencySetAdjust           = "frequency.set_adjust"
 	CapFrequencyGetAdjust           = "frequency.get_adjust"
 
-	CapToolGetDefinitions = "tool.get_definitions"
+	CapToolGetDefinitions      = "tool.get_definitions"
+	CapToolManageBuiltinBlocks = "tool.manage_builtin_blocks"
 
 	CapAPICall                = "api.call"
 	CapAPIGet                 = "api.get"

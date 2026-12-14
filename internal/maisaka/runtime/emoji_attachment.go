@@ -19,13 +19,21 @@ import (
 	"MaiGo/internal/maisaka/builtin_tool"
 	"MaiGo/internal/platform_io/drivers/onebot"
 
+	"github.com/bytedance/sonic"
 	"go.uber.org/zap"
 )
 
 func (a *Agent) resolveEmojiAttachment(ctx context.Context, session *Session, sessionID string, reference any) (tools.EmojiAttachment, error) {
 	switch value := reference.(type) {
 	case string:
-		return loadEmojiByDescription(ctx, value, "", sessionID)
+		trimmed := strings.TrimSpace(value)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			var parsed map[string]any
+			if err := sonic.UnmarshalString(trimmed, &parsed); err == nil && parsed != nil {
+				return a.resolveEmojiAttachment(ctx, session, sessionID, parsed)
+			}
+		}
+		return loadEmojiByDescription(ctx, trimmed, "", sessionID)
 	case map[string]any:
 		if _, hasEmotion := value["emotion"]; hasEmotion {
 			return resolveSemanticEmojiReference(ctx, value, sessionID)
@@ -54,16 +62,25 @@ func resolveSemanticEmojiReference(ctx context.Context, value map[string]any, se
 			return tools.EmojiAttachment{}, fmt.Errorf("语义表情引用只能填写非空的 emotion 和 content 文本")
 		}
 	}
-	emotion, _ := value["emotion"].(string)
-	content, _ := value["content"].(string)
-	if strings.TrimSpace(emotion) == "" && strings.TrimSpace(content) == "" {
+	var emotion, content string
+	if raw, exists := value["emotion"]; exists && raw != nil {
+		str, ok := raw.(string)
+		if !ok {
+			return tools.EmojiAttachment{}, fmt.Errorf("语义表情引用只能填写非空的 emotion 和 content 文本")
+		}
+		emotion = strings.TrimSpace(str)
+	}
+	if raw, exists := value["content"]; exists && raw != nil {
+		str, ok := raw.(string)
+		if !ok {
+			return tools.EmojiAttachment{}, fmt.Errorf("语义表情引用只能填写非空的 emotion 和 content 文本")
+		}
+		content = strings.TrimSpace(str)
+	}
+	if emotion == "" && content == "" {
 		return tools.EmojiAttachment{}, fmt.Errorf("语义表情引用只能填写非空的 emotion 和 content 文本")
 	}
-	if (value["emotion"] != nil && strings.TrimSpace(emotion) == "") ||
-		(value["content"] != nil && strings.TrimSpace(content) == "") {
-		return tools.EmojiAttachment{}, fmt.Errorf("语义表情引用只能填写非空的 emotion 和 content 文本")
-	}
-	return loadEmojiByDescription(ctx, strings.TrimSpace(emotion), strings.TrimSpace(content), sessionID)
+	return loadEmojiByDescription(ctx, emotion, content, sessionID)
 }
 
 func (a *Agent) resolveContextEmojiReference(ctx context.Context, value map[string]any, session *Session) (tools.EmojiAttachment, error) {
