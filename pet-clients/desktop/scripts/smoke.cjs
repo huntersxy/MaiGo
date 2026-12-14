@@ -25,9 +25,9 @@ const BOT_NAME = '冒烟测试麦麦';
 const BASE = `/api/host/bots/${BOT_ID}/proxy/api/webui/desktop-pet/remote`;
 const IMAGE_ID = 'a'.repeat(64);
 const PNG_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN4NcntPwAG7gLCsCLTnQAAAABJRU5ErkJggg==';
-const SKIN_IMAGE = readFileSync(path.resolve(PROJECT, '../../src/desktop_pet/presets/orange_sprout/idle-1.webp'));
+const SKIN_IMAGE = readFileSync(path.resolve(PROJECT, '../../internal/desktop_pet/presets/orange_sprout/idle-1.webp'));
 const SKIN_DIGEST = createHash('sha256').update(SKIN_IMAGE).digest('hex');
-const EXTRA_SKIN_IMAGE = readFileSync(path.resolve(PROJECT, '../../src/desktop_pet/presets/orange_sprout/thinking-1.webp'));
+const EXTRA_SKIN_IMAGE = readFileSync(path.resolve(PROJECT, '../../internal/desktop_pet/presets/orange_sprout/thinking-1.webp'));
 const EXTRA_SKIN_DIGEST = createHash('sha256').update(EXTRA_SKIN_IMAGE).digest('hex');
 const id = () => randomUUID().replaceAll('-', '');
 

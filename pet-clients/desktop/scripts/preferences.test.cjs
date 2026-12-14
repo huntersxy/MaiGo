@@ -53,7 +53,7 @@ const notify = (page, type, detail) => page.evaluate(([name, data]) =>
   dispatchEvent(new CustomEvent(name, {detail: data})), [type, detail]);
 
 test('orange sprout: a delayed native region covers the next fish-hug frames and leaves margins clear', async t => {
-  const dir = path.resolve(root, '../../src/desktop_pet/presets/orange_sprout');
+  const dir = path.resolve(root, '../../internal/desktop_pet/presets/orange_sprout');
   const skin = JSON.parse(fs.readFileSync(path.join(dir, 'skin.json'), 'utf8'));
   const animation = skin.animations['fish-hug'];
   animation.duration_ms = animation.sequence.reduce((ms, frame) => ms + frame.duration_ms, 0);
