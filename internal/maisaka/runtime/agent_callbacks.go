@@ -10,6 +10,7 @@ import (
 // 发送后记忆自动化、外部平台文件发送与机器人账号对。
 // 由 bootstrap 在启动期经 Set* 方法注入，运行期只读。
 type AgentCallbacks struct {
+	OnlineBotAccounts        func(string) []string
 	WebChat                  WebChatSender
 	ThinkingNotifier         func(conversationKind string, targetID int64)
 	FileIngestor             FileIngestor

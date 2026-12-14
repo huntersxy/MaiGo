@@ -125,8 +125,21 @@ func messageLogIsClearMarker(log memory.MessageLog) bool {
 }
 
 // SetBotAccountPairs 注入机器人账号对提供者，供 filter_bot 排除
-func (a *Agent) SetBotAccountPairs(provider func(ctx context.Context) ([][2]string, error)) {
-	a.setCallbacks(func(c *AgentCallbacks) { c.BotAccountPairs = provider })
+func (a *Agent) SetBotAccountPairs(provider func(ctx context.Context) ([][2]string, error), online func(string) []string) {
+	a.setCallbacks(func(c *AgentCallbacks) { c.BotAccountPairs = provider; c.OnlineBotAccounts = online })
+}
+
+func (a *Agent) onlineBotAccountIDs(platform string) map[string]struct{} {
+	a.callbacksMu.RLock()
+	online := a.callbacks.OnlineBotAccounts
+	a.callbacksMu.RUnlock()
+	accounts := map[string]struct{}{}
+	if online != nil {
+		for _, id := range online(platform) {
+			accounts[id] = struct{}{}
+		}
+	}
+	return accounts
 }
 
 // resolveBotAccount 解析单个 Bot 账号；多账号且无会话归属时拒绝猜测

@@ -1006,7 +1006,7 @@ func runWorker(boot config.Bootstrap, startup *startupLifecycle, shutdownSignal 
 	maiAgent.SetFileService(fileService)
 	// 对齐 Python message_repository.py:188-207 的 filter_bot：按 (platform, account) 对排除机器人账号
 	if botAccountService != nil {
-		maiAgent.SetBotAccountPairs(botAccountService.GetAllBotAccountPairs)
+		maiAgent.SetBotAccountPairs(botAccountService.GetAllBotAccountPairs, botAccountService.OnlineBotAccounts)
 	}
 	// 插件 Host 先于 Agent 构造，Agent 创建后补齐发送历史与昵称；失败只告警，不阻断插件发送
 	if err := senderPort.SetBotName(maiAgent.BotName()); err != nil {
