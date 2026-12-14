@@ -122,12 +122,41 @@ func (p *LLM) Generate(ctx context.Context, pluginID string, req pluginruntime.P
 	if len(tools) > 0 {
 		options = append(options, model.WithTools(tools))
 	}
-	message, err := client.Generate(ctx, []*schema.AgenticMessage{schema.UserAgenticMessage(req.Prompt)}, options...)
+	messages, err := buildPluginPromptMessages(req)
+	if err != nil {
+		return nil, err
+	}
+	message, err := client.Generate(ctx, messages, options...)
 	if err != nil {
 		return nil, err
 	}
 	modelName := firstNonEmpty(clientRoute.MaiBotModel, clientRoute.Config.Model, clientRoute.Profile.ModelName)
 	return pluginLLMPayload(message, modelName), nil
+}
+
+// buildPluginPromptMessages 把插件请求的 prompt 转为模型消息：
+// 字符串 prompt 是一条 user 消息；消息列表按 role 转为 system/user/assistant 消息。
+func buildPluginPromptMessages(req pluginruntime.PluginLLMRequest) ([]*schema.AgenticMessage, error) {
+	if len(req.PromptMessages) == 0 {
+		return []*schema.AgenticMessage{schema.UserAgenticMessage(req.Prompt)}, nil
+	}
+	messages := make([]*schema.AgenticMessage, 0, len(req.PromptMessages))
+	for _, item := range req.PromptMessages {
+		switch strings.ToLower(strings.TrimSpace(item.Role)) {
+		case "system":
+			messages = append(messages, schema.SystemAgenticMessage(item.Content))
+		case "assistant":
+			messages = append(messages, &schema.AgenticMessage{
+				Role:          schema.AgenticRoleTypeAssistant,
+				ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: item.Content})},
+			})
+		case "user", "":
+			messages = append(messages, schema.UserAgenticMessage(item.Content))
+		default:
+			return nil, fmt.Errorf("prompt 消息的 role 不支持: %s", item.Role)
+		}
+	}
+	return messages, nil
 }
 
 func pluginLLMPayload(message *schema.AgenticMessage, modelName string) map[string]any {

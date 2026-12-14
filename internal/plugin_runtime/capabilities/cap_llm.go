@@ -7,20 +7,82 @@ import (
 	"strings"
 )
 
-func normalizePromptArg(raw any) string {
+// parsePromptArg 解析 llm.generate 的 prompt 参数：
+// 字符串原样使用；消息列表（[{role, content}]，Python SDK 的 list[dict] 形式）按角色解析为 PromptMessages；
+// 纯字符串列表沿用旧行为拼接成一个 prompt。混合列表或 role 非 system/user/assistant 时报错，避免静默丢内容。
+func parsePromptArg(raw any) (string, []PluginPromptMessage, error) {
 	switch value := raw.(type) {
+	case nil:
+		return "", nil, nil
 	case string:
-		return value
+		return value, nil, nil
 	case []any:
-		var builder strings.Builder
+		if len(value) == 0 {
+			return "", nil, nil
+		}
+		allStrings := true
 		for _, item := range value {
-			if part, ok := item.(string); ok {
-				builder.WriteString(part)
+			if _, ok := item.(string); !ok {
+				allStrings = false
+				break
 			}
 		}
-		return builder.String()
+		if allStrings {
+			var builder strings.Builder
+			for _, item := range value {
+				builder.WriteString(item.(string))
+			}
+			return builder.String(), nil, nil
+		}
+		messages := make([]PluginPromptMessage, 0, len(value))
+		for _, item := range value {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				return "", nil, fmt.Errorf("prompt 列表的每一项必须是字符串或 {role, content} 消息")
+			}
+			role := strings.ToLower(strings.TrimSpace(stringValue(entry["role"])))
+			if role == "" {
+				role = "user"
+			}
+			switch role {
+			case "system", "user", "assistant":
+			default:
+				return "", nil, fmt.Errorf("prompt 消息的 role 不支持: %s", role)
+			}
+			content, err := promptMessageContent(entry["content"])
+			if err != nil {
+				return "", nil, err
+			}
+			messages = append(messages, PluginPromptMessage{Role: role, Content: content})
+		}
+		return "", messages, nil
 	default:
-		return stringValue(raw)
+		return stringValue(raw), nil, nil
+	}
+}
+
+// promptMessageContent 取出一条 prompt 消息的文本：支持字符串与 [{type:"text", text}] 分段列表
+func promptMessageContent(raw any) (string, error) {
+	switch content := raw.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return content, nil
+	case []any:
+		var builder strings.Builder
+		for _, part := range content {
+			switch typed := part.(type) {
+			case string:
+				builder.WriteString(typed)
+			case map[string]any:
+				builder.WriteString(stringValue(typed["text"]))
+			default:
+				return "", fmt.Errorf("prompt 消息的 content 分段必须是字符串或 {text} 对象")
+			}
+		}
+		return builder.String(), nil
+	default:
+		return stringValue(raw), nil
 	}
 }
 
@@ -81,13 +143,21 @@ func normalizeAudioBase64Arg(args map[string]any) (string, error) {
 
 func buildLLMRequest(pluginID string, args map[string]any, withTools bool) (PluginLLMRequest, error) {
 	_, taskNameProvided := args["task_name"]
+	prompt, promptMessages, err := parsePromptArg(args["prompt"])
+	if err != nil {
+		return PluginLLMRequest{}, err
+	}
 	req := PluginLLMRequest{
 		TaskName:         strings.TrimSpace(sendStringArg(args, "task_name")),
 		TaskNameProvided: taskNameProvided,
 		RequestType:      "plugin." + pluginID,
-		Prompt:           normalizePromptArg(args["prompt"]),
+		Prompt:           prompt,
+		PromptMessages:   promptMessages,
 		Model:            strings.TrimSpace(sendStringArg(args, "model")),
 		ModelName:        strings.TrimSpace(sendStringArg(args, "model_name")),
+	}
+	if strings.TrimSpace(req.Prompt) == "" && len(req.PromptMessages) == 0 {
+		return req, fmt.Errorf("prompt 不能为空")
 	}
 	if req.Model != "" && req.ModelName != "" && req.Model != req.ModelName {
 		return req, fmt.Errorf("model 与 model_name 不能指定不同的模型")
