@@ -172,9 +172,12 @@ func (v *webUIPageValidator) walk(raw any, depth int, topLevel bool, index int) 
 			return err
 		}
 	}
-	children := object["children"].([]any)
 	switch nodeType {
 	case "stack", "card", "grid", "tabs", "collapsible", "dialog":
+		children, ok := object["children"].([]any)
+		if _, exists := object["children"]; exists && !ok {
+			return fmt.Errorf("%s.children 必须是列表", nodeType)
+		}
 		if nodeType == "tabs" {
 			if len(children) == 0 {
 				return fmt.Errorf("tabs 子节点必须有 label")
