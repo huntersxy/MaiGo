@@ -671,6 +671,14 @@ func newProbeHTTPClient(provider maibotcfg.APIProvider, extraParams map[string]a
 		return nil, "", err
 	}
 	auth := contract.BuildOpenAICompatAuth(cfg)
+	// 标准 Bearer 鉴权下 BuildOpenAICompatAuth 把密钥留在 APIKey（正常客户端由 SDK 写 Authorization 头），
+	// 而 providerTransport 只注入 Headers/Query，这里补上 Authorization 头，否则探测请求不带密钥被 401 拒绝。
+	if auth.APIKey != "" {
+		if auth.Headers == nil {
+			auth.Headers = map[string]string{}
+		}
+		auth.Headers[contract.AuthorizationHeader] = contract.BuildAuthHeaderValue("Bearer", auth.APIKey)
+	}
 	transport := contract.NewProviderTransport(http.DefaultTransport, auth)
 	client := &http.Client{
 		Transport: transport,
