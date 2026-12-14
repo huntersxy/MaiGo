@@ -76,7 +76,7 @@ async function visibilityCycle(request, keys, body) {
 }
 
 async function skinAtEdge(pet) {
-  const dir = path.resolve(__dirname, '../../../src/desktop_pet/presets/orange_sprout');
+  const dir = path.resolve(__dirname, '../../../internal/desktop_pet/presets/orange_sprout');
   const skin = JSON.parse(await fs.readFile(path.join(dir, 'skin.json'), 'utf8'));
   const frame = skin.animations.idle.sequence[0];
   skin.states = {idle:'idle'};
