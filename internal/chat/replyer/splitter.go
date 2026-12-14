@@ -21,199 +21,115 @@ type sentencePiece struct {
 	separator string
 }
 
-// SplitIntoSentenceSegments 规则断句，移植自 utils._split_into_sentence_segments
-func SplitIntoSentenceSegments(text string, rng *rand.Rand) []sentencePiece {
-	if rng == nil {
-		rng = rand.New(rand.NewPCG(1, 2))
-	}
-
+// SplitIntoSentenceSegments 按标点和短语长度断句。
+func SplitIntoSentenceSegments(text string, _ *rand.Rand) []sentencePiece {
 	text = splitterNewlineCollapse.ReplaceAllString(text, "\n")
 	text = splitterNewlineBefore.ReplaceAllString(text, "\n$1")
 	text = splitterNewlineAfter.ReplaceAllString(text, "$1\n")
-
-	lenText := len([]rune(text))
-	if lenText < 3 {
-		if rng.Float64() < 0.01 {
-			out := make([]sentencePiece, 0, lenText)
-			for _, r := range text {
-				out = append(out, sentencePiece{content: string(r), separator: ""})
-			}
-			return out
-		}
-		return []sentencePiece{{content: text, separator: ""}}
-	}
-
 	runes := []rune(text)
-	insideQuote := buildInsideQuoteFlags(string(runes))
-
-	separators := map[rune]struct{}{
-		'，': {}, ',': {}, ' ': {}, '。': {}, ';': {}, '\n': {},
-	}
-
-	segments := make([]sentencePiece, 0, 8)
-	current := strings.Builder{}
-
-	flush := func(sep rune) {
-		content := current.String()
+	quoted := buildInsideQuoteFlags(text)
+	pieces := make([]sentencePiece, 0, 8)
+	start := 0
+	flush := func(end int, sep string) {
+		content := strings.TrimSpace(string(runes[start:end]))
 		if content != "" {
-			segments = append(segments, sentencePiece{content: content, separator: string(sep)})
-			current.Reset()
-			return
+			content = splitterInnerNewlines.ReplaceAllString(content, " ")
+			pieces = append(pieces, sentencePiece{content: content, separator: sep})
+		} else if len(pieces) > 0 && sep != "" && sep != " " {
+			last := &pieces[len(pieces)-1]
+			if isComma(last.separator) || sep == "\n" {
+				last.separator = sep
+			}
 		}
-		if sep == ' ' || sep == '\n' {
-			segments = append(segments, sentencePiece{content: "", separator: string(sep)})
-		}
+		start = end + 1
 	}
-
-	for i, char := range runes {
-		if _, ok := separators[char]; !ok {
-			current.WriteRune(char)
+	for i, ch := range runes {
+		if quoted[i] || !strings.ContainsRune("，, 。;；\n", ch) {
 			continue
 		}
-
-		canSplit := false
-		if insideQuote[i] {
-			canSplit = false
-		} else if char == '\n' {
-			canSplit = true
-		} else {
-			canSplit = true
-			if i > 0 {
-				prev := runes[i-1]
-				if prev == ':' || prev == '：' {
-					canSplit = false
-				}
+		if ch != '\n' {
+			if i > 0 && strings.ContainsRune(":：", runes[i-1]) || i+1 < len(runes) && strings.ContainsRune(":：", runes[i+1]) {
+				continue
 			}
-			if i < len(runes)-1 {
-				next := runes[i+1]
-				if next == ':' || next == '：' {
-					canSplit = false
-				}
-			}
-			if canSplit && char == ' ' && i > 0 && i < len(runes)-1 {
-				prev, next := runes[i-1], runes[i+1]
-				if prev == '-' || prev == '—' || next == '-' || next == '—' {
-					canSplit = false
-				} else if isAlnumLatinOrDigit(prev) && isAlnumLatinOrDigit(next) {
-					canSplit = false
-				}
+			if ch == ' ' && !canSplitAtSpace(runes[start:i], runes[i+1:]) {
+				continue
 			}
 		}
-
-		if canSplit {
-			flush(char)
-		} else {
-			current.WriteRune(char)
-		}
+		flush(i, string(ch))
 	}
-
-	if tail := current.String(); tail != "" {
-		segments = append(segments, sentencePiece{content: tail, separator: ""})
+	flush(len(runes), "")
+	if len(pieces) == 0 && strings.TrimSpace(text) != "" {
+		return []sentencePiece{{content: text}}
 	}
-
-	segments = filterEmptyPieces(segments)
-	if len(segments) == 0 {
-		if text != "" {
-			return []sentencePiece{{content: text, separator: ""}}
-		}
-		return nil
-	}
-
-	return mergeSentencePiecesProbabilistically(segments, lenText, rng)
+	return mergeShortClauses(pieces)
 }
 
-func filterEmptyPieces(in []sentencePiece) []sentencePiece {
-	out := make([]sentencePiece, 0, len(in))
-	for _, p := range in {
-		if p.content != "" || p.separator != "" {
-			out = append(out, p)
+// 空格两侧都有足够长的连续中文时才允许断开。
+func canSplitAtSpace(left, right []rune) bool {
+	const minLength = 6
+	if len(left) < minLength || len(right) < minLength {
+		return false
+	}
+	for i := 0; i < minLength; i++ {
+		if !unicode.Is(unicode.Han, left[len(left)-1-i]) || !unicode.Is(unicode.Han, right[i]) {
+			return false
 		}
 	}
-	return out
+	return true
 }
 
-func mergeSentencePiecesProbabilistically(segments []sentencePiece, lenText int, rng *rand.Rand) []sentencePiece {
-	var splitStrength float64
-	switch {
-	case lenText < 12:
-		splitStrength = 0.2
-	case lenText < 32:
-		splitStrength = 0.6
-	default:
-		splitStrength = 0.7
-	}
-	mergeProbability := 1.0 - splitStrength
+func isComma(sep string) bool {
+	return sep == "，" || sep == ","
+}
 
-	merged := make([]sentencePiece, 0, len(segments))
-	idx := 0
-	for idx < len(segments) {
-		cur := segments[idx]
-		if idx+1 < len(segments) && cur.content != "" && cur.separator != "\n" && rng.Float64() < mergeProbability {
-			next := segments[idx+1]
-			if next.content != "" {
-				merged = append(merged, sentencePiece{
-					content:   cur.content + cur.separator + next.content,
-					separator: next.separator,
-				})
-			} else {
-				merged = append(merged, sentencePiece{content: cur.content, separator: next.separator})
+func shortLead(s string) bool {
+	n := runeLen(s)
+	return n <= 3 || (n <= 8 && strings.ContainsFunc(s, isEnglishLetter) &&
+		strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) }))
+}
+
+// 短引子优先接下文，末尾短句接回上文。仅跨逗号合并。
+func mergeShortClauses(pieces []sentencePiece) []sentencePiece {
+	out := pieces[:0]
+	for i := 0; i < len(pieces); i++ {
+		cur := pieces[i]
+		for isComma(cur.separator) && i+1 < len(pieces) {
+			next := pieces[i+1]
+			shortTail := !isComma(next.separator) && runeLen(next.content) <= 3
+			if !shortLead(cur.content) && !shortTail {
+				break
 			}
-			idx += 2
-			continue
+			cur.content += cur.separator + next.content
+			cur.separator = next.separator
+			i++
 		}
-		merged = append(merged, cur)
-		idx++
-	}
-
-	out := make([]sentencePiece, 0, len(merged))
-	for _, p := range merged {
-		if strings.TrimSpace(p.content) == "" {
-			continue
-		}
-		normalized := strings.TrimSpace(splitterInnerNewlines.ReplaceAllString(p.content, " "))
-		if normalized == "" {
-			continue
-		}
-		out = append(out, sentencePiece{content: normalized, separator: p.separator})
+		out = append(out, cur)
 	}
 	return out
 }
 
 func buildInsideQuoteFlags(text string) []bool {
-	quoteChars := map[rune]struct{}{
-		'"': {}, '\'': {}, '“': {}, '”': {}, '‘': {}, '’': {},
-		'「': {}, '」': {}, '『': {}, '』': {},
-	}
+	pairs := map[rune]rune{'"': '"', '\'': '\'', '“': '”', '‘': '’', '「': '」', '『': '』'}
 	runes := []rune(text)
 	flags := make([]bool, len(runes))
-	inQuote := false
-	var currentQuote rune
+	var closing rune
 	for i, ch := range runes {
-		if _, ok := quoteChars[ch]; ok {
-			if !inQuote {
-				inQuote = true
-				currentQuote = ch
-				flags[i] = false
-			} else {
-				if ch == currentQuote || (ch == '"' || ch == '\'') && (currentQuote == '"' || currentQuote == '\'') {
-					inQuote = false
-					currentQuote = 0
-				}
-				flags[i] = false
-			}
+		if ch == '\'' && i > 0 && i+1 < len(runes) && isEnglishLetter(runes[i-1]) && isEnglishLetter(runes[i+1]) {
 			continue
 		}
-		flags[i] = inQuote
+		if closing == 0 {
+			closing = pairs[ch]
+		} else if ch == closing {
+			closing = 0
+		} else {
+			flags[i] = true
+		}
 	}
 	return flags
 }
 
 func isEnglishLetter(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-}
-
-func isAlnumLatinOrDigit(r rune) bool {
-	return unicode.IsDigit(r) || isEnglishLetter(r)
 }
 
 // NormalizeTypoSentence 去掉段尾逗号分隔符逻辑，供 LLM 断句路径使用
