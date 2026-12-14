@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"MaiGo/internal/plugin_runtime"
 	"MaiGo/internal/plugin_runtime/artifact"
+	chinesetypo "MaiGo/plugins/built_in/chinese_typo"
 )
 
 const (
@@ -41,7 +43,7 @@ type zipEntry struct {
 }
 
 // InstallZipArchive 对齐 zip_install.install_zip_archive：隔离解压并校验后发布到 plugins
-func (s *Service) InstallZipArchive(ctx context.Context, readerAt io.ReaderAt, size int64) (map[string]any, error) {
+func (s *Service) InstallZipArchive(ctx context.Context, readerAt io.ReaderAt, size int64, overwrite bool) (map[string]any, error) {
 	if size > MaxZipBytes {
 		return nil, &MarketError{StatusCode: 413, Message: "ZIP 文件不能超过 100 MB"}
 	}
@@ -72,6 +74,9 @@ func (s *Service) InstallZipArchive(ctx context.Context, readerAt io.ReaderAt, s
 		return nil, err
 	}
 	defer release()
+	if _, builtin := pluginruntime.FindBuiltinAdapterBundle(manifest.ID); builtin || strings.EqualFold(manifest.ID, chinesetypo.PluginID) || pluginruntime.FindBuiltinPluginPath(manifest.ID) != "" {
+		return nil, &MarketError{StatusCode: 403, Message: "不能覆盖内置插件"}
+	}
 	target, oldTarget, err := CandidatePaths(pluginsRoot, manifest.ID)
 	if err != nil {
 		return nil, err
@@ -80,57 +85,85 @@ func (s *Service) InstallZipArchive(ctx context.Context, readerAt io.ReaderAt, s
 	if err != nil {
 		return nil, err
 	}
-	if installed != "" && artifact.PackageMode(installed) == artifact.ModeNative && artifact.PackageMode(candidate) == artifact.ModeNative {
-		old, err := requiredManifest(installed)
-		if err != nil {
-			return nil, err
-		}
-		if manifestVersionText(old) != manifest.Version {
-			return s.updateNativeZip(ctx, manifest.ID, candidate, installed)
-		}
-	}
-	if installed != "" || pathExists(target) || pathExists(oldTarget) {
+	if !overwrite && (installed != "" || pathExists(target) || pathExists(oldTarget)) {
 		return nil, conflictError("插件 %s 已安装，请先卸载后再从 ZIP 安装", manifest.ID)
 	}
-	if artifact.PackageMode(candidate) != "" {
-		if err := s.prepareGoPlugin(ctx, candidate); err != nil {
+	var existing []string
+	for _, directory := range []string{installed, target, oldTarget} {
+		if directory == "" || !pathExists(directory) {
+			continue
+		}
+		info, err := os.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || isReservedPluginDirectory(filepath.Base(directory)) {
+			return nil, conflictError("插件目录不可覆盖：%s", directory)
+		}
+		duplicate := false
+		for _, previous := range existing {
+			prior, err := os.Lstat(previous)
+			if err != nil {
+				return nil, err
+			}
+			if os.SameFile(prior, info) {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		if !IsPluginInstallResidue(directory) {
+			old, err := requiredManifest(directory)
+			if err != nil || !strings.EqualFold(safeString(old["id"]), manifest.ID) {
+				return nil, conflictError("目标目录不属于插件 %s", manifest.ID)
+			}
+		}
+		existing = append(existing, directory)
+	}
+	if len(existing) > 0 {
+		if err := preserveUserFiles(ctx, existing[0], candidate); err != nil {
 			return nil, err
 		}
-	}
-	if err := os.Rename(candidate, target); err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"success":   true,
-		"plugin_id": manifest.ID,
-		"message":   manifest.Name + " 安装成功，请重启麦麦使其生效",
-	}, nil
-}
-
-func (s *Service) updateNativeZip(ctx context.Context, id, candidate, target string) (map[string]any, error) {
-	if err := preserveUserFiles(ctx, target, candidate); err != nil {
-		return nil, err
 	}
 	if err := s.prepareGoPlugin(ctx, candidate); err != nil {
 		return nil, err
 	}
-	dir, err := workDirectory(filepath.Dir(target), updateBackupDirectory)
-	if err != nil {
-		return nil, err
+	backups := make([]string, 0, len(existing))
+	restore := func() error {
+		var failures error
+		for index := len(backups) - 1; index >= 0; index-- {
+			failures = errors.Join(failures, os.Rename(backups[index], existing[index]))
+		}
+		return failures
 	}
-	backup := filepath.Join(dir, filepath.Base(target)+"."+randomHex(16))
-	if err := os.Rename(target, backup); err != nil {
-		return nil, err
+	for _, directory := range existing {
+		dir, err := workDirectory(pluginsRoot, updateBackupDirectory)
+		if err != nil {
+			return nil, errors.Join(err, restore())
+		}
+		backup := filepath.Join(dir, filepath.Base(directory)+"."+randomHex(16))
+		if err := os.Rename(directory, backup); err != nil {
+			return nil, errors.Join(err, restore())
+		}
+		backups = append(backups, backup)
 	}
 	if err := os.Rename(candidate, target); err != nil {
-		return nil, errors.Join(err, os.Rename(backup, target))
+		return nil, errors.Join(err, restore())
 	}
-	commitCtx := context.WithoutCancel(ctx)
-	if err := s.activateRuntime(commitCtx, id); err != nil {
-		restoreErr := restorePluginDirectory(target, candidate, backup)
-		return nil, nativeActivationFailure(err, s.restoreGoPluginRuntime(commitCtx, id, restoreErr))
+	message := " 安装成功，请重启麦麦使其生效"
+	if len(existing) > 0 {
+		message = " 更新成功，请重启麦麦使其生效"
+		if installed != "" && artifact.PackageMode(target) == artifact.ModeNative && artifact.PackageMode(backups[0]) == artifact.ModeNative {
+			commitCtx := context.WithoutCancel(ctx)
+			if err := s.activateRuntime(commitCtx, manifest.ID); err != nil {
+				restoreErr := os.Rename(target, candidate)
+				if restoreErr == nil {
+					restoreErr = restore()
+				}
+				return nil, nativeActivationFailure(err, s.restoreGoPluginRuntime(commitCtx, manifest.ID, restoreErr))
+			}
+		}
 	}
-	return map[string]any{"success": true, "plugin_id": id, "message": "Go 插件更新成功", "backup_path": backup}, nil
+	return map[string]any{"success": true, "plugin_id": manifest.ID, "updated": len(existing) > 0, "path": target, "message": manifest.Name + message}, nil
 }
 
 // extractZipArchive 对齐 _archive_entries 与解压流程，返回条目与插件根目录

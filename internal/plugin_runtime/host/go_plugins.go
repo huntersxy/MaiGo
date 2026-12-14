@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	goPluginOperationTimeout  = 30 * time.Second
-	goPluginSourceIndexTTL    = 5 * time.Second
-	goPluginStartConcurrency  = 4
+	goPluginOperationTimeout = 30 * time.Second
+	goPluginSourceIndexTTL   = 5 * time.Second
+	goPluginStartConcurrency = 4
 )
 
 type goPluginSourceEntry struct {

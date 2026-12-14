@@ -228,6 +228,18 @@ type databaseCleanupMeta struct {
 }
 
 var databaseCleanupTables = map[string]databaseCleanupMeta{
+	"maisaka_monitor_events": {
+		Label: "MaiSaka 监控事件", Category: "调用与统计",
+		Description: "思考过程、消息发送与工具执行的监控事件记录。", DateColumn: "created_at",
+	},
+	"statistics_usage_hourly": {
+		Label: "用量小时统计", Category: "统计缓存",
+		Description: "按小时全维度汇总的模型用量统计缓存。", DateColumn: "bucket_time",
+	},
+	"model_task_usage": {
+		Label: "模型任务分钟统计", Category: "统计缓存",
+		Description: "模型任务的分钟级调用与失败尝试汇总。", DateColumn: "bucket_time",
+	},
 	"llm_usage": {
 		Label: "LLM 调用记录", Category: "调用与统计",
 		Description: "模型调用、Token、耗时和费用记录。", DateColumn: "timestamp",
@@ -263,8 +275,8 @@ var databaseCleanupTables = map[string]databaseCleanupMeta{
 }
 
 var (
-	errDatabaseCleanupEmptyTables = errors.New("请至少选择一个要清理的数据库表")
-	errDatabaseCleanupNeedDays    = errors.New("按时间清理时必须设置保留天数")
+	errDatabaseCleanupInvalid  = errors.New("不支持清理这些表")
+	errDatabaseCleanupNeedDays = errors.New("按时间清理时必须设置保留天数")
 )
 
 func buildDatabaseStorage(paths systemCachePaths) databaseStorageStats {
@@ -576,13 +588,15 @@ func estimateTableDataSize(db *sql.DB, tableName string, rows int64) int64 {
 	return sampleSize * rows / sampleRows
 }
 
-// deleteDatabaseRecords 对齐 Python _delete_database_records
-func deleteDatabaseRecords(dbPath string, tableNames []string, mode string, olderThanDays *int) (int64, error) {
-	if len(tableNames) == 0 {
-		return 0, errDatabaseCleanupEmptyTables
-	}
+type databaseCleanupRequest struct {
+	Tables        []string `json:"tables"`
+	DatabaseMode  string   `json:"database_mode"`
+	OlderThanDays *int     `json:"older_than_days"`
+}
+
+func (request databaseCleanupRequest) run(dbPath string, preview bool) (map[string]int64, error) {
 	invalid := map[string]struct{}{}
-	for _, name := range tableNames {
+	for _, name := range request.Tables {
 		if _, ok := databaseCleanupTables[name]; !ok {
 			invalid[name] = struct{}{}
 		}
@@ -593,60 +607,64 @@ func deleteDatabaseRecords(dbPath string, tableNames []string, mode string, olde
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return 0, fmt.Errorf("不支持清理这些表: %s", strings.Join(names, ", "))
+		return nil, fmt.Errorf("%w: %s", errDatabaseCleanupInvalid, strings.Join(names, ", "))
 	}
-	if mode == "" {
-		mode = "all"
-	}
-	if mode == "older_than_days" && olderThanDays == nil {
-		return 0, errDatabaseCleanupNeedDays
+	var args []any
+	if request.DatabaseMode == "older_than_days" {
+		if request.OlderThanDays == nil {
+			return nil, errDatabaseCleanupNeedDays
+		}
+		args = append(args, time.Now().AddDate(0, 0, -*request.OlderThanDays))
 	}
 
 	db, err := openSQLiteFile(dbPath)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer db.Close()
 
 	existing, err := listSQLiteTableNames(db)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var removed int64
-	for _, tableName := range tableNames {
+	counts := make(map[string]int64)
+	for _, tableName := range request.Tables {
 		if _, ok := existing[tableName]; !ok {
 			continue
 		}
-		quotedTable := quoteSQLiteIdentifier(tableName)
-		var result sql.Result
-		if mode == "all" {
-			result, err = tx.Exec(`DELETE FROM ` + quotedTable)
+		if _, duplicate := counts[tableName]; duplicate {
+			continue
+		}
+		query := ` FROM ` + quoteSQLiteIdentifier(tableName)
+		if len(args) != 0 {
+			query += ` WHERE ` + quoteSQLiteIdentifier(databaseCleanupTables[tableName].DateColumn) + ` < ?`
+		}
+		var count int64
+		if preview {
+			err = tx.QueryRow(`SELECT COUNT(*)`+query, args...).Scan(&count)
 		} else {
-			days := 0
-			if olderThanDays != nil {
-				days = *olderThanDays
+			var result sql.Result
+			result, err = tx.Exec(`DELETE`+query, args...)
+			if err == nil {
+				count, err = result.RowsAffected()
 			}
-			cutoff := time.Now().AddDate(0, 0, -days)
-			quotedCol := quoteSQLiteIdentifier(databaseCleanupTables[tableName].DateColumn)
-			result, err = tx.Exec(`DELETE FROM `+quotedTable+` WHERE `+quotedCol+` < ?`, cutoff)
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		affected, _ := result.RowsAffected()
-		removed += affected
+		counts[tableName] = count
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return removed, nil
+	return counts, nil
 }
 
 func openSQLiteFile(path string) (*sql.DB, error) {

@@ -72,6 +72,9 @@ type ReasoningEngine struct {
 	lastReasoningContent string
 	activeLogicalTurnID  string
 	turnPassiveReplyer   *bool
+	toolCallCounts       map[string]int
+	forceReply           bool
+	visibleReply         bool
 }
 
 // NewReasoningEngine 创建推理引擎
@@ -181,11 +184,16 @@ func (e *ReasoningEngine) runTurn(ctx context.Context, startContext TurnStartCon
 	runtime.EnterRunningState()
 	passiveReplyer := runtime.opts.PassiveReplyer
 	e.turnPassiveReplyer = &passiveReplyer
+	e.toolCallCounts = make(map[string]int)
+	e.forceReply = false
+	e.visibleReply = false
+	runtime.PlannerInterrupt().StartTurn(runtime.IsGroupSession())
 	if chatLoop, ok := runtime.opts.ChatLoop.(*ChatLoopService); ok {
 		chatLoop.PassiveReplyerOverride = &passiveReplyer
 	}
 	defer func() {
 		e.turnPassiveReplyer = nil
+		e.toolCallCounts = nil
 		if chatLoop, ok := runtime.opts.ChatLoop.(*ChatLoopService); ok {
 			chatLoop.PassiveReplyerOverride = nil
 		}
@@ -222,6 +230,9 @@ func (e *ReasoningEngine) runTurn(ctx context.Context, startContext TurnStartCon
 				last := pendingRoundMessages[len(pendingRoundMessages)-1]
 				triggerMessage = &last
 			}
+		}
+		if roundIndex == runtime.MaxInternalRounds()-1 && len(e.toolCallCounts) > 0 && !e.visibleReply {
+			e.forceReply = true
 		}
 		cycleDetail, roundText := e.startCycleRound(roundIndex)
 		state := &CycleRuntimeState{CycleDetail: cycleDetail}
@@ -671,6 +682,17 @@ func (e *ReasoningEngine) runPlannerRequest(ctx context.Context, trigger *Contex
 	if err != nil {
 		return ChatResponse{}, err
 	}
+	if e.forceReply {
+		limited := tools[:0]
+		if !e.PassiveReplyerEnabled() {
+			for _, spec := range tools {
+				if spec.Name == "reply" || spec.Name == "wait" {
+					limited = append(limited, spec)
+				}
+			}
+		}
+		tools = limited
+	}
 	toolsElapsed := time.Since(toolsStarted)
 	state.ActionToolCount = len(tools)
 	injectStarted := time.Now()
@@ -763,6 +785,9 @@ func (e *ReasoningEngine) buildActionToolDefinitions(ctx context.Context) ([]Too
 	activeSpecs = append(activeSpecs, visibleBuiltin...)
 	activeSpecs = append(activeSpecs, discoveredSpecs...)
 	runtime.SetCurrentActionTools(activeSpecs)
+	if runtime.opts.InjectSearchedTools != nil && runtime.opts.InjectSearchedTools() {
+		return activeSpecs, runtime.BuildDeferredToolsReminder(), nil
+	}
 
 	return visibleBuiltin, runtime.BuildDeferredToolsReminder(), nil
 }
@@ -982,6 +1007,7 @@ func (e *ReasoningEngine) replyFromPlannerContent(ctx context.Context, content s
 		"duration_ms": time.Since(started).Milliseconds(),
 	}}
 	if result.Success {
+		e.visibleReply = true
 		state.CycleEnd = CycleEnd{Reason: "planner_reply_end", Detail: "回复完成，已结束本轮思考。"}
 		return
 	}
@@ -1017,6 +1043,24 @@ func appendDeferredToolParameterHint(result ToolExecutionResult) ToolExecutionRe
 	}
 	result.Message = hint
 	return result
+}
+
+func (e *ReasoningEngine) repeatedToolCall(call ToolCall) bool {
+	if call.Name == "wait" || call.Name == "reply" {
+		return false
+	}
+	arguments, err := json.Marshal(call.Arguments)
+	if err != nil {
+		return false
+	}
+	key := call.Name + "\x00" + string(arguments)
+	e.toolCallCounts[key]++
+	if e.toolCallCounts[key] <= 2 {
+		return false
+	}
+	e.forceReply = true
+	zap.L().Warn("相同参数重复调用已熔断", zap.String("tool", call.Name), zap.Int("count", e.toolCallCounts[key]))
+	return true
 }
 
 // handleToolCalls 执行一批统一工具调用
@@ -1079,6 +1123,9 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 				Success:  false,
 				Message:  "被动式 replyer 不调用 reply；决定发言时请直接输出回复指导，不要调用工具。",
 			}
+
+		} else if e.repeatedToolCall(call) {
+			result = ToolExecutionResult{ToolName: call.Name, Content: fmt.Sprintf("本轮已连续使用相同参数调用 %s 超过上限，请勿重复查询；请立即根据现有信息回复用户，或调用 wait 结束本轮。", call.Name)}
 		} else if runtime.opts.Tools != nil {
 			if private && !available[call.Name] {
 				result = ToolExecutionResult{ToolName: call.Name, Message: "当前会话不可用工具：" + call.Name}
@@ -1094,7 +1141,9 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 			result = appendDeferredToolParameterHint(result)
 		}
 		duration := time.Since(started).Milliseconds()
-		if call.Name != "wait" {
+		timedReplyWait := result.Success && call.Name == "reply" && !e.PassiveReplyerEnabled() &&
+			result.Metadata["after_reply"] == "wait" && result.Metadata["wait_seconds"] != nil
+		if replyPause == "" && call.Name != "wait" && !timedReplyWait {
 			runtime.resetConsecutiveWaitCount("tool:" + call.Name)
 		}
 		if !private {
@@ -1126,6 +1175,7 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		runtime.emitPlannerProgress(cycleDetail, state, monitorResults, nextID)
 
 		if result.Success && call.Name == "reply" && !e.PassiveReplyerEnabled() {
+			e.visibleReply = true
 			afterReply := "continue"
 			if value, ok := result.Metadata["after_reply"].(string); ok && strings.TrimSpace(value) != "" {
 				afterReply = strings.TrimSpace(value)
@@ -1624,7 +1674,7 @@ func lastContextSummary(history []ContextMessage) *ContextMessage {
 
 // plannerReplyArguments 把 Planner 正文转成 reply 工具参数，供 Replyer 选择表达与目标
 func plannerReplyArguments(content string, target *ContextMessage) map[string]any {
-	args := map[string]any{"chat_anlyze": content}
+	args := map[string]any{"reply_intent": content}
 	if target != nil && target.MessageID != "" {
 		args["msg_id"] = target.MessageID
 	}

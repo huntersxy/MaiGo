@@ -26,11 +26,11 @@ func pythonStringValue(value any) string {
 	}
 }
 
-// configPluginName 对齐 Python str(args.get("plugin_name", plugin_id)) 的取值语义
-// 显式传入时按字符串原样使用（不裁剪、不回退），缺省时才回退当前插件 ID
 func configPluginName(args map[string]any, fallback string) string {
-	if raw, ok := args["plugin_name"]; ok {
-		return pythonStringValue(raw)
+	if raw := args["plugin_name"]; raw != nil {
+		if name := strings.TrimSpace(pythonStringValue(raw)); name != "" {
+			return name
+		}
 	}
 	return fallback
 }

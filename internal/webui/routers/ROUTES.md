@@ -167,7 +167,8 @@ Python 的 `@router.get("")` / `@router.post("")` 生成的是无尾斜杠路径
 | GET | `/local-cache/images/preview` | **done**（inline 返回图片） |
 | DELETE | `/local-cache/images`、`/local-cache/images/bulk` | **done**（`date_range` / `older_than_recent_days` 1/7/30） |
 | GET/DELETE | `/local-cache/log-directories` | **done**（按日志目录真实删除） |
-| POST | `/local-cache/cleanup` | **done**（images/emoji/log_files；`database_logs` 对齐 `_delete_database_records`：8 表白名单、`all`/`older_than_days`、可选 vacuum） |
+| POST | `/local-cache/database/cleanup-preview` | 按清理条件返回 `total_records` 和 `per_table`，不修改记录 |
+| POST | `/local-cache/cleanup` | **done**（images/emoji/log_files；`database_logs`：11 表白名单、`all`/`older_than_days`、`removed_by_table`、可选 vacuum） |
 | GET | `/maisaka-monitor/media/{media_kind}/{media_hash}` | **done**（读 images 元数据表 + 落盘文件；未注入 Memory/store 时 500） |
 | POST | `/reload-config` | **done**（与 Python 同款 stub：`success` + “配置重载功能待实现”；真热重载双方均未实现） |
 

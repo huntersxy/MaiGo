@@ -1,12 +1,12 @@
 package plugin
 
 import (
+	"MaiGo/internal/webui/httputil"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"MaiGo/internal/webui/httputil"
 	"math"
 	"net/http"
 	"sort"

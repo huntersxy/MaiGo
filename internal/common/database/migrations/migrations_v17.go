@@ -38,7 +38,7 @@ func initializeV17Schema(db *gorm.DB) error {
 		`CREATE INDEX idx_mai_messages_scope_id ON mai_messages(conversation_kind,target_id,id)`,
 		`CREATE INDEX idx_mai_messages_time ON mai_messages(timestamp)`,
 		`CREATE INDEX idx_mai_messages_received_at ON mai_messages(received_at)`,
-		`CREATE INDEX idx_mai_messages_session_time ON mai_messages(session_id,timestamp DESC)`,
+		`CREATE INDEX idx_mai_messages_session_time ON mai_messages(session_id,timestamp)`,
 		`CREATE TABLE maisaka_monitor_events (
 			event_id INTEGER PRIMARY KEY AUTOINCREMENT,
 			event_type TEXT NOT NULL,

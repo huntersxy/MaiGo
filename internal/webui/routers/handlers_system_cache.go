@@ -685,11 +685,9 @@ func (d Deps) handleSystemCacheCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Target             string   `json:"target"`
-		Tables             []string `json:"tables"`
-		DatabaseMode       string   `json:"database_mode"`
-		OlderThanDays      *int     `json:"older_than_days"`
-		VacuumAfterCleanup *bool    `json:"vacuum_after_cleanup"`
+		Target string `json:"target"`
+		databaseCleanupRequest
+		VacuumAfterCleanup *bool `json:"vacuum_after_cleanup"`
 	}
 	if err := decodeSystemJSONBody(r, &request); err != nil {
 		writeSystemBadJSON(w, err)
@@ -722,30 +720,68 @@ func (d Deps) handleSystemCacheCleanup(w http.ResponseWriter, r *http.Request) {
 		invalidateLocalCacheStatsCache()
 		writeJSON(w, http.StatusOK, cacheCleanupResult("log_files", "日志文件已清理", removedFiles, removedBytes))
 	case "database_logs":
-		d.handleSystemDatabaseLogsCleanup(w, paths, request.Tables, request.DatabaseMode, request.OlderThanDays, request.VacuumAfterCleanup)
+		d.handleSystemDatabaseLogsCleanup(w, paths, request.databaseCleanupRequest, request.VacuumAfterCleanup)
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "target 必须是 images、emoji、log_files 或 database_logs"})
 	}
 }
 
-// handleSystemDatabaseLogsCleanup 对齐 Python _cleanup_local_cache_response 的 database_logs 分支
+func (d Deps) handleSystemDatabaseCleanupPreview(w http.ResponseWriter, r *http.Request) {
+	paths, ok := d.systemCachePaths(w)
+	if !ok {
+		return
+	}
+	var request databaseCleanupRequest
+	if err := decodeSystemJSONBody(r, &request); err != nil {
+		writeSystemBadJSON(w, err)
+		return
+	}
+	if request.Tables == nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": "缺少 tables"})
+		return
+	}
+	total, counts, ok := request.execute(w, paths.Database, true)
+	if ok {
+		writeJSON(w, http.StatusOK, map[string]any{"total_records": total, "per_table": counts})
+	}
+}
+
+func (request databaseCleanupRequest) execute(w http.ResponseWriter, path string, preview bool) (int64, map[string]int64, bool) {
+	if (request.DatabaseMode != "" && request.DatabaseMode != "all" && request.DatabaseMode != "older_than_days") || (request.OlderThanDays != nil && *request.OlderThanDays < 1) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": "数据库清理条件无效"})
+		return 0, nil, false
+	}
+	if !preview && len(request.Tables) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "请至少选择一个要清理的数据库表"})
+		return 0, nil, false
+	}
+	counts, err := request.run(path, preview)
+	if err != nil {
+		status, prefix := http.StatusInternalServerError, "清理本地缓存失败: "
+		if preview {
+			prefix = "预览数据库清理失败: "
+		}
+		if errors.Is(err, errDatabaseCleanupInvalid) || errors.Is(err, errDatabaseCleanupNeedDays) {
+			status, prefix = http.StatusBadRequest, ""
+		}
+		writeJSON(w, status, map[string]any{"detail": prefix + err.Error()})
+		return 0, nil, false
+	}
+	var total int64
+	for _, count := range counts {
+		total += count
+	}
+	return total, counts, true
+}
+
 func (d Deps) handleSystemDatabaseLogsCleanup(
 	w http.ResponseWriter,
 	paths systemCachePaths,
-	tables []string,
-	mode string,
-	olderThanDays *int,
+	request databaseCleanupRequest,
 	vacuumAfter *bool,
 ) {
-	removedRecords, err := deleteDatabaseRecords(paths.Database, tables, mode, olderThanDays)
-	if err != nil {
-		if errors.Is(err, errDatabaseCleanupEmptyTables) || errors.Is(err, errDatabaseCleanupNeedDays) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"detail": "清理本地缓存失败: " + err.Error(),
-		})
+	removedRecords, counts, ok := request.execute(w, paths.Database, false)
+	if !ok {
 		return
 	}
 
@@ -787,6 +823,7 @@ func (d Deps) handleSystemDatabaseLogsCleanup(
 		"removed_files":        0,
 		"removed_bytes":        0,
 		"removed_records":      removedRecords,
+		"removed_by_table":     counts,
 		"vacuumed":             vacuumed,
 		"database_size_before": sizeBefore,
 		"database_size_after":  sizeAfter,

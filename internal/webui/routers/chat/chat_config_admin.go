@@ -185,7 +185,8 @@ func formatChatFrequency(value float64) string {
 	if value < 0 {
 		value = 0
 	}
-	return fmt.Sprintf("%.2f（%.1f%%）", value, value*100)
+	probability := min(1.0, value)
+	return fmt.Sprintf("%.2f（查看概率 %.1f%%）", value, probability*probability*100)
 }
 
 func chatTalkRuleDetail(rule map[string]any, rec *chatsession.Record, nowMin int) (map[string]any, bool) {

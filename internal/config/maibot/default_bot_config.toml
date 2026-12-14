@@ -94,6 +94,7 @@ chat_prompts = []
 [capabilities]
 files = false
 load_all_tools = false
+tool_search_inject_top_level = false
 tool_result_condense = false
 tool_result_condense_threshold = 3000
 planner_subagent = false

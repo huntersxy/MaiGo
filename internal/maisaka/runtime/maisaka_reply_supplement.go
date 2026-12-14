@@ -29,14 +29,15 @@ func (g *agentReplySupplementGenerator) GenerateSupplement(snapshot maisaka.Plan
 		items = append(items, maisaka.ContextItem{Role: maisaka.RoleUser, Text: retryInstruction})
 	}
 	request := maisaka.ChatRequest{
-		RequestKind:   "maisaka.reply_supplement",
-		ModelTaskName: snapshot.ModelTask,
-		SystemPrompt:  snapshot.SystemPrompt,
-		Items:         items,
-		Tools:         snapshot.Tools,
-		SessionID:     snapshot.SessionID,
-		Stream:        snapshot.Stream,
-		MaxImageSide:  snapshot.MaxImageSide,
+		RequestKind:     "maisaka.reply_supplement",
+		ModelTaskName:   snapshot.ModelTask,
+		SystemPrompt:    snapshot.SystemPrompt,
+		Items:           items,
+		Tools:           snapshot.Tools,
+		ForbidToolCalls: len(snapshot.Tools) > 0,
+		SessionID:       snapshot.SessionID,
+		Stream:          snapshot.Stream,
+		MaxImageSide:    snapshot.MaxImageSide,
 	}
 	response, err := snapshot.Client.Chat(g.ctx, request)
 	if err != nil {

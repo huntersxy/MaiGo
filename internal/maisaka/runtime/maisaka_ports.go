@@ -693,9 +693,12 @@ func (t *AgentToolRuntime) injectReplyerContent(ctx context.Context, kind string
 		}
 	}
 	reference, _ := arguments["chat_anlyze"].(string)
-	if strings.TrimSpace(reference) == "" {
-		return fmt.Errorf("reply 工具必须提供非空 chat_anlyze")
+	intent, _ := arguments["reply_intent"].(string)
+	if strings.TrimSpace(reference) == "" && strings.TrimSpace(intent) == "" {
+		return fmt.Errorf("reply 工具必须提供非空 chat_anlyze 或 reply_intent")
 	}
+	arguments["chat_anlyze"] = strings.TrimSpace(reference)
+	arguments["reply_intent"] = strings.TrimSpace(intent)
 	generated, err := t.Agent.generateReplyerText(ctx, reference, target, history, kind == memory.ConversationKindGroup, arguments)
 	if err != nil {
 		return fmt.Errorf("生成可见回复失败: %w", err)
@@ -1039,8 +1042,10 @@ func (a *Agent) buildMaisakaRuntime(kind string, targetID int64, session *Sessio
 			}
 			return bot.Chat.PrivateMaxContextTokens
 		},
-		ToolResultCondense: a.maisakaToolResultCondense,
-		LoadAllTools:       a.maisakaLoadAllTools,
+		ToolResultCondense:  a.maisakaToolResultCondense,
+		LoadAllTools:        a.maisakaLoadAllTools,
+		InjectSearchedTools: a.injectSearchedTools,
+
 		DesktopScreenAllowed: func() bool {
 			bot := a.instanceBotConfig()
 			if bot == nil || !bot.DesktopPet.ScreenReadEnabled {

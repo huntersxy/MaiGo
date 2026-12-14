@@ -79,6 +79,9 @@ func (c *maisakaChatClient) Chat(ctx context.Context, request maisaka.ChatReques
 		}
 		if len(toolInfos) > 0 {
 			options = append(options, model.WithTools(toolInfos))
+			if request.ForbidToolCalls {
+				options = append(options, model.WithToolChoice(schema.ToolChoiceForbidden))
+			}
 		}
 	}
 	if request.ResponseFormat != nil {

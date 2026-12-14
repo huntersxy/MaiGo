@@ -143,8 +143,9 @@ type RuntimeOptions struct {
 	PlannerCompleted func()
 	WaitStarted      func(seconds *float64)
 	// ToolResultCondense 读取当前生效的工具结果整理开关与字符阈值，阈值 <=0 表示关闭
-	ToolResultCondense func() (enabled bool, threshold int)
-	LoadAllTools       func() bool
+	ToolResultCondense  func() (enabled bool, threshold int)
+	LoadAllTools        func() bool
+	InjectSearchedTools func() bool
 	// OnlineBotAccountIDs 平台在线机器人账号，用于过滤自身消息
 	OnlineBotAccountIDs func(platform string) map[string]struct{}
 	// MentionDetector 提及检测
@@ -212,9 +213,18 @@ type RuntimeOptions struct {
 
 // PlannerInterruptController 维护当前可打断的 Planner 请求；同一次请求只打断一次
 type PlannerInterruptController struct {
-	mu        sync.Mutex
-	flag      chan struct{}
-	requested bool
+	mu         sync.Mutex
+	flag       chan struct{}
+	requested  bool
+	groupTurn  bool
+	interrupts int
+}
+
+func (c *PlannerInterruptController) StartTurn(group bool) {
+	c.mu.Lock()
+	c.groupTurn = group
+	c.interrupts = 0
+	c.mu.Unlock()
 }
 
 // NewPlannerInterruptController 创建打断控制器
@@ -235,12 +245,11 @@ func (c *PlannerInterruptController) Unbind(flag chan struct{}) {
 	c.mu.Lock()
 	if c.flag == flag {
 		c.flag = nil
+		c.requested = false
 	}
-	c.requested = false
 	c.mu.Unlock()
 }
 
-// Request 尝试发起打断，返回 request / duplicate / idle
 func (c *PlannerInterruptController) Request() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -250,6 +259,10 @@ func (c *PlannerInterruptController) Request() string {
 	if c.requested {
 		return "duplicate"
 	}
+	if c.groupTurn && c.interrupts >= 3 {
+		return "limit"
+	}
+	c.interrupts++
 	c.requested = true
 	close(c.flag)
 	return "request"

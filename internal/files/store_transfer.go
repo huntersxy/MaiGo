@@ -450,14 +450,22 @@ func (s *Store) Finish(fileRef, transferID string) (Asset, error) {
 	return asset, nil
 }
 
+// Abort 取消当前传输并清理临时文件
+func (s *Store) Abort(fileRef, transferID, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		reason = "文件传输已取消"
+	}
+	return s.Fail(fileRef, transferID, reason)
+}
+
 // Fail 放弃传输并清理临时文件与半成品
 func (s *Store) Fail(fileRef, transferID, reason string) error {
+	discardActiveTransfer(transferID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.assetForTransfer(fileRef, transferID); err != nil {
 		return nil
 	}
-	discardActiveTransfer(transferID)
 	if path, pathErr := s.partialPath(fileRef); pathErr == nil {
 		_ = os.Remove(path)
 	}
@@ -534,20 +542,44 @@ func (s *Store) List(sessionID string, admin bool, offset, limit int) ([]map[str
 	if err := query.Order("file_assets.created_at DESC, file_assets.file_ref").Offset(offset).Limit(limit).Find(&assets).Error; err != nil {
 		return nil, err
 	}
+	refs := make([]string, 0, len(assets))
+	for _, asset := range assets {
+		refs = append(refs, asset.FileRef)
+	}
+	parses := make(map[string]Parse, len(refs))
+	bindings := make(map[string][]string, len(refs))
+	if len(refs) > 0 {
+		var parseRows []Parse
+		if err := s.db.Where("file_ref IN ?", refs).Find(&parseRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range parseRows {
+			parses[row.FileRef] = row
+		}
+		if admin {
+			var bindingRows []Binding
+			if err := s.db.Where("file_ref IN ?", refs).Order("id").Find(&bindingRows).Error; err != nil {
+				return nil, err
+			}
+			for _, row := range bindingRows {
+				bindings[row.FileRef] = append(bindings[row.FileRef], row.SessionID)
+			}
+		}
+	}
 	items := make([]map[string]any, 0, len(assets))
 	for _, asset := range assets {
 		item := PublicView(asset)
-		item["parse_state"] = "pending"
-		item["parse_error"] = ""
-		var parse Parse
-		if err := s.db.First(&parse, "file_ref = ?", asset.FileRef).Error; err == nil {
+		if parse, ok := parses[asset.FileRef]; ok {
 			item["parse_state"] = parse.State
 			item["parse_error"] = parse.Error
+		} else {
+			item["parse_state"] = "pending"
+			item["parse_error"] = ""
 		}
 		if admin {
-			sessionIDs := make([]string, 0)
-			if err := s.db.Model(&Binding{}).Where("file_ref = ?", asset.FileRef).Order("id").Pluck("session_id", &sessionIDs).Error; err != nil {
-				return nil, err
+			sessionIDs := bindings[asset.FileRef]
+			if sessionIDs == nil {
+				sessionIDs = make([]string, 0)
 			}
 			item["session_ids"] = sessionIDs
 		}
@@ -588,60 +620,96 @@ func (s *Store) Remove(fileRef string, cacheOnly bool) error {
 
 // Cleanup 清理中断传输、过期远程缓存和启动时遗留的临时文件
 func (s *Store) Cleanup(startup bool) (map[string]int, error) {
+	if startup {
+		defer func() {
+			activeTransfersMu.RLock()
+			transferIDs := make([]string, 0, len(activeTransfers))
+			for id, tr := range activeTransfers {
+				if tr != nil && tr.store == s {
+					transferIDs = append(transferIDs, id)
+				}
+			}
+			activeTransfersMu.RUnlock()
+			for _, id := range transferIDs {
+				discardActiveTransfer(id)
+			}
+		}()
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := nowSeconds()
 	expired, interrupted := 0, 0
-	var assets []Asset
-	if err := s.db.Where("state <> ?", "deleted").Find(&assets).Error; err != nil {
+	if startup {
+		if err := s.db.Model(&Asset{}).
+			Where("open_readers <> 0 OR leased_until <> 0").
+			Updates(map[string]any{"open_readers": 0, "leased_until": 0}).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	timeout := s.transferTimeout().Seconds()
+	transferQuery := s.db.Where("transfer_id <> ?", "")
+	if !startup {
+		deadline := now - (timeout + 60)
+		transferQuery = transferQuery.Where("transfer_started <= ?", deadline)
+	}
+	var interruptedAssets []Asset
+	if err := transferQuery.Find(&interruptedAssets).Error; err != nil {
 		return nil, err
 	}
-	timeout := s.transferTimeout().Seconds()
-	for _, asset := range assets {
-		updates := map[string]any{}
-		if startup && (asset.OpenReaders != 0 || asset.LeasedUntil != 0) {
-			updates["open_readers"] = 0
-			updates["leased_until"] = 0
-			asset.OpenReaders = 0
-			asset.LeasedUntil = 0
+	for _, asset := range interruptedAssets {
+		discardActiveTransfer(asset.TransferID)
+		if path, pathErr := s.partialPath(asset.FileRef); pathErr == nil {
+			_ = os.Remove(path)
 		}
-		if asset.TransferID != "" && (startup || now-asset.TransferStarted > timeout+60) {
-			discardActiveTransfer(asset.TransferID)
-			if path, pathErr := s.partialPath(asset.FileRef); pathErr == nil {
-				_ = os.Remove(path)
-			}
-			if path, pathErr := s.blobPath(asset.FileRef); pathErr == nil {
-				_ = os.Remove(path)
-			}
-			updates["transfer_id"] = ""
-			updates["reserved_bytes"] = 0
-			updates["state"] = "failed"
-			updates["error"] = "文件传输已中断，请重新发起"
-			interrupted++
-		} else if asset.Origin == "remote" && asset.State == "ready" && asset.OpenReaders == 0 &&
-			asset.LeasedUntil <= now && now-asset.AccessedAt > float64(s.cacheDays())*86400 {
-			if path, pathErr := s.blobPath(asset.FileRef); pathErr == nil {
-				_ = os.Remove(path)
-			}
-			updates["state"] = "remote"
-			if err := s.db.Where("file_ref = ?", asset.FileRef).Delete(&Parse{}).Error; err != nil {
-				return nil, err
-			}
-			expired++
+		if path, pathErr := s.blobPath(asset.FileRef); pathErr == nil {
+			_ = os.Remove(path)
 		}
-		if len(updates) > 0 {
-			if err := s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).Updates(updates).Error; err != nil {
-				return nil, err
-			}
+		if err := s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).Updates(map[string]any{
+			"transfer_id":      "",
+			"reserved_bytes":   0,
+			"transfer_started": 0,
+			"state":            "failed",
+			"error":            "文件传输已中断，请重新发起",
+		}).Error; err != nil {
+			return nil, err
 		}
+		interrupted++
 	}
+
+	expireBefore := now - float64(s.cacheDays())*86400
+	var expiredAssets []Asset
+	if err := s.db.Where(
+		"origin = ? AND state = ? AND open_readers = 0 AND leased_until <= ? AND accessed_at <= ?",
+		"remote", "ready", now, expireBefore,
+	).Find(&expiredAssets).Error; err != nil {
+		return nil, err
+	}
+	for _, asset := range expiredAssets {
+		if path, pathErr := s.blobPath(asset.FileRef); pathErr == nil {
+			_ = os.Remove(path)
+		}
+		if err := s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).Update("state", "remote").Error; err != nil {
+			return nil, err
+		}
+		if err := s.db.Where("file_ref = ?", asset.FileRef).Delete(&Parse{}).Error; err != nil {
+			return nil, err
+		}
+		expired++
+	}
+
 	if startup {
 		entries, err := os.ReadDir(s.cfg.RootDir)
 		if err != nil {
 			return nil, err
 		}
-		indexed := make(map[string]Asset, len(assets))
-		for _, asset := range assets {
+		var allAssets []Asset
+		if err := s.db.Find(&allAssets).Error; err != nil {
+			return nil, err
+		}
+		indexed := make(map[string]Asset, len(allAssets))
+		for _, asset := range allAssets {
 			indexed[asset.FileRef] = asset
 		}
 		for _, entry := range entries {
@@ -660,6 +728,9 @@ func (s *Store) Cleanup(startup bool) (map[string]int, error) {
 			asset, found := indexed[fileRef]
 			// 崩溃可能发生在创建临时文件后、索引提交前，只清理本服务生成的孤立路径
 			if extension == ".part" || !found || asset.State != "ready" {
+				if extension == ".part" && found && asset.TransferID != "" {
+					discardActiveTransfer(asset.TransferID)
+				}
 				_ = os.Remove(filepath.Join(s.cfg.RootDir, name))
 			}
 		}
@@ -676,15 +747,44 @@ func (s *Store) cacheDays() int {
 
 // ReadBytes 在授权与长度校验后读取完整附件
 //
-// 对齐 MaiBot read_bytes：本方法不限制文本大小，文本上限由 ReadText 判定。
+// 持读计数租约期间释放写锁做磁盘读取与 SHA-256 校验，防止并发清理删除原件。
 func (s *Store) ReadBytes(fileRef, sessionID string, admin bool) ([]byte, error) {
+	s.mu.Lock()
 	asset, err := s.Get(fileRef, sessionID, admin)
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	if asset.State != "ready" {
+		s.mu.Unlock()
 		return nil, ErrNotReady
 	}
+	if err := s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).
+		Update("open_readers", gorm.Expr("open_readers + 1")).Error; err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.mu.Unlock()
+
+	succeeded := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var current Asset
+		if err := s.db.First(&current, "file_ref = ?", asset.FileRef).Error; err != nil {
+			return
+		}
+		nextReaders := current.OpenReaders - 1
+		if nextReaders < 0 {
+			nextReaders = 0
+		}
+		updates := map[string]any{"open_readers": nextReaders}
+		if succeeded && current.State != "deleted" {
+			updates["accessed_at"] = nowSeconds()
+		}
+		_ = s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).Updates(updates).Error
+	}()
+
 	path, err := s.blobPath(asset.FileRef)
 	if err != nil {
 		return nil, err
@@ -697,6 +797,6 @@ func (s *Store) ReadBytes(fileRef, sessionID string, admin bool) ([]byte, error)
 	if int64(len(data)) != asset.Size || hex.EncodeToString(digest[:]) != asset.SHA256 {
 		return nil, fmt.Errorf("附件内容校验失败")
 	}
-	_ = s.Touch(fileRef, sessionID, admin)
+	succeeded = true
 	return data, nil
 }

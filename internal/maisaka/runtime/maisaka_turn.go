@@ -983,8 +983,9 @@ func (s *Session) MaisakaRuntimeSessionName() string {
 // newFocusGroupRuntime 构造共享组 Planner、工具路由与检查点
 func (a *Agent) newFocusGroupRuntime(scopeID string) *focus.GroupRuntime {
 	options := focus.GroupOptions{
-		LoadAllTools:   a.maisakaLoadAllTools,
-		MaxContextSize: func() int { return a.maisakaMaxContextSize(true) },
+		LoadAllTools:        a.maisakaLoadAllTools,
+		InjectSearchedTools: a.injectSearchedTools,
+		MaxContextSize:      func() int { return a.maisakaMaxContextSize(true) },
 		UseTokenLimit: func() bool {
 			bot := a.instanceBotConfig()
 			return bot != nil && bot.Chat.UseTokenLimit

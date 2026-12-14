@@ -14,6 +14,7 @@ func mountSystemRoutes(sr chi.Router, d Deps) {
 	sr.Get("/local-cache", d.handleSystemLocalCache)
 	sr.Get("/local-cache/database", d.handleSystemDatabaseStats)
 	sr.Post("/local-cache/database/vacuum", d.handleSystemDatabaseVacuum)
+	sr.Post("/local-cache/database/cleanup-preview", d.handleSystemDatabaseCleanupPreview)
 	sr.Get("/local-cache/data-entries", d.handleSystemDataEntries)
 	sr.Delete("/local-cache/data-entries", d.handleSystemDataEntryDelete)
 	sr.Get("/local-cache/images", d.handleSystemCacheImages)

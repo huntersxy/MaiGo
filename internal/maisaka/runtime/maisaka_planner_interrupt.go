@@ -21,6 +21,8 @@ func (a *Agent) requestMaisakaPlannerInterrupt(session *Session) {
 		return
 	case "duplicate":
 		zap.L().Info("收到新消息，但当前请求已发起过一次规划器打断，本次不重复打断")
+	case "limit":
+		zap.L().Info("本轮群聊 Planner 已打断 3 次，新消息留待处理")
 	case "request":
 		zap.L().Info("收到新消息，发起规划器打断")
 	}

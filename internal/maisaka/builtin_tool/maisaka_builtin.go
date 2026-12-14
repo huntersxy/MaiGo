@@ -87,6 +87,7 @@ type ReplyInput struct {
 	// WaitUntil 已移除的绝对时间参数，出现时直接拒绝
 	WaitUntil        any                  `json:"wait_until,omitempty" jsonschema:"-"`
 	ChatAnlyze       string               `json:"chat_anlyze,omitempty" jsonschema:"description=回复方向与上下文要点，不是正文"`
+	ReplyIntent      string               `json:"reply_intent,omitempty" jsonschema:"description=可选；Planner 给出的本轮回复意图或要表达的核心内容方向，与 chat_anlyze（客观对话局面与关键事实）区分开"`
 	ReplyStyle       string               `json:"reply_style,omitempty" jsonschema:"description=控制本次回复的篇幅和表达方式，当其他人回复都偏短时使用正常回复或者简短表达。当需要解释说明复杂问题时使用长回复，其他情况视情况决定。"`
 	ExpressionIntent map[string]any       `json:"expression_intent,omitempty" jsonschema:"description=可选；给表达方式选择使用的结构化意图"`
 	Content          string               `json:"content,omitempty" jsonschema:"-"`
@@ -199,12 +200,15 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 		return &maisakaStubOutput{Success: false, Message: "after_reply=continue 时不能填写等待时间。"}, nil
 	}
 	reference := strings.TrimSpace(input.ChatAnlyze)
-	if reference == "" {
+	intent := strings.TrimSpace(input.ReplyIntent)
+	if reference == "" && intent == "" {
 		return &maisakaStubOutput{
 			Success: false,
-			Message: "reply 工具必须提供非空字符串 `chat_anlyze`，请精炼转述当前对话局面与查证到的关键事实后重新调用。",
+			Message: "reply 工具必须提供非空字符串 `chat_anlyze` 或 `reply_intent`，请精炼转述当前对话局面与查证到的关键事实，或给出本轮回复意图后重新调用。",
 		}, nil
 	}
+	input.ChatAnlyze = reference
+	input.ReplyIntent = intent
 	content := strings.TrimSpace(input.Content)
 	if content == "" {
 		content = strings.TrimSpace(input.Text)
@@ -584,6 +588,9 @@ func replyToolArguments(input *ReplyInput) map[string]any {
 	}
 	if value := strings.TrimSpace(input.ChatAnlyze); value != "" {
 		args["chat_anlyze"] = value
+	}
+	if value := strings.TrimSpace(input.ReplyIntent); value != "" {
+		args["reply_intent"] = value
 	}
 	if value := strings.TrimSpace(input.ReplyStyle); value != "" {
 		args["reply_style"] = value
@@ -1345,7 +1352,10 @@ func toolSearchFunc(ctx context.Context, input *ToolSearchInput) (*ToolSearchOut
 	}
 	if len(matched) > 0 {
 		structured.Status = "loaded"
-		structured.Instruction = "本次返回的工具定义已经加载，现在可直接按定义的名称和参数发起工具调用；无需等待顶层 tools 数组更新，也不要再次搜索已返回的工具。"
+		structured.Instruction = maisaka.ToolLoadedInstruction
+		if tc != nil && tc.InjectSearchedTools {
+			structured.Instruction = "已将工具定义加入下一轮可用工具列表，请直接发起调用。"
+		}
 	}
 	for _, entry := range matched {
 		parameters := entry.Parameters
@@ -1365,9 +1375,10 @@ func catalogForToolSearch(tc *ToolContext) []ToolCatalogEntry {
 	}
 	out := make([]ToolCatalogEntry, 0, len(tc.ToolCatalog))
 	for _, entry := range tc.ToolCatalog {
-		if entry.Deferred {
-			out = append(out, entry)
+		if !entry.Deferred {
+			continue
 		}
+		out = append(out, entry)
 	}
 	return out
 }

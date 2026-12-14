@@ -358,6 +358,7 @@ type BotConfig struct {
 
 type CapabilitiesConfig struct {
 	LoadAllTools                bool `toml:"load_all_tools,omitempty"`
+	ToolSearchInjectTopLevel    bool `toml:"tool_search_inject_top_level"`
 	Files                       bool `toml:"files,omitempty"`
 	ToolResultCondense          bool `toml:"tool_result_condense,omitempty"`
 	ToolResultCondenseThreshold int  `toml:"tool_result_condense_threshold,omitempty"`
