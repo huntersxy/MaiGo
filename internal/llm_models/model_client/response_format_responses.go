@@ -43,7 +43,7 @@ func (m *ResponsesResponseFormatModel) Generate(ctx context.Context, input []*sc
 	if err != nil {
 		return nil, m.snapshotFailure(recorder, started, input, items, options, plan, false, normalizeResponsesCallError(ctx, err))
 	}
-	message, err = normalizeTextToolCalls(message, options.Tools, ChatToolChoiceValue(options), textToolCallOccupiedIDs(items))
+	message, err = normalizeTextToolCalls(message, discoveredToolInfos(items, options.Tools), ChatToolChoiceValue(options), textToolCallOccupiedIDs(items))
 	if err != nil {
 		err = &ParseError{Message: err.Error(), Err: err}
 		return nil, m.snapshotFailure(recorder, started, input, items, options, plan, false, err)

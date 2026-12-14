@@ -6,6 +6,7 @@ package maibot
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ type configConstraint struct {
 	MinLength *int
 	MaxLength *int
 	Pattern   string
+	// Finite 对齐 Pydantic allow_inf_nan=False，拒绝 NaN 与正负无穷
+	Finite bool
 }
 
 func num(value float64) *float64 { return &value }
@@ -124,6 +127,9 @@ func checkConstraintValue(constraint configConstraint, value any) error {
 		}
 	}
 	if number, ok := constraintNumber(value); ok {
+		if constraint.Finite && (math.IsNaN(number) || math.IsInf(number, 0)) {
+			return fmt.Errorf("必须是有限数值，当前值 %s", formatConstraintNumber(number))
+		}
 		if constraint.Ge != nil && number < *constraint.Ge {
 			return fmt.Errorf("必须大于等于 %s，当前值 %s", formatConstraintNumber(*constraint.Ge), formatConstraintNumber(number))
 		}

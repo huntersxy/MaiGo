@@ -74,6 +74,8 @@ func buildReplySupplementArguments(
 	if supplement == nil {
 		return arguments, nil
 	}
+	delete(arguments, "msg_id")
+	delete(arguments, "reply_to")
 	if supplement.Quote != nil {
 		messageID := strings.TrimSpace(supplement.Quote.MessageID)
 		if messageID != "" {
@@ -82,9 +84,6 @@ func buildReplySupplementArguments(
 				arguments["reply_to"] = parsed
 			}
 		}
-	} else {
-		// 补充器未选择引用目标时，不对原始回复目标额外发起引用
-		delete(arguments, "reply_to")
 	}
 	attachAt := make([]string, 0, 2)
 	attachPic := make([]any, 0, 2)
@@ -104,15 +103,18 @@ func buildReplySupplementArguments(
 			}
 		case "emoji":
 			if component.EmojiError != "" {
+				maisaka.RecordSupplementFailure(ctx, "表情包")
 				zap.L().Warn("attach_emoji resolution=failed source=context path=supplement", zap.String("error", component.EmojiError))
 				continue
 			}
 			if resolveEmoji == nil || component.EmojiReference == nil {
+				maisaka.RecordSupplementFailure(ctx, "表情包")
 				zap.L().Warn("attach_emoji resolution=failed path=supplement error=resolver unavailable")
 				continue
 			}
 			attachment, err := resolveEmoji(ctx, component.EmojiReference)
 			if err != nil {
+				maisaka.RecordSupplementFailure(ctx, "表情包")
 				zap.L().Warn("attach_emoji resolution=failed path=supplement", zap.Error(err))
 				continue
 			}
@@ -130,19 +132,4 @@ func buildReplySupplementArguments(
 		arguments["attach_voice"] = supplement.Plan.AttachVoice
 	}
 	return arguments, emojis
-}
-
-// replyerGeneratedArgument 判断 reply 工具参数是否已由 Replyer 生成正文
-func replyerGeneratedArgument(arguments map[string]any) bool {
-	if arguments == nil {
-		return false
-	}
-	switch value := arguments["_replyer_generated"].(type) {
-	case bool:
-		return value
-	case string:
-		return strings.EqualFold(strings.TrimSpace(value), "true")
-	default:
-		return false
-	}
 }

@@ -13,10 +13,10 @@ import (
 
 // HeadlessConsole 懒创建并复用 BotConsole 输出驱动
 type HeadlessConsole struct {
-	mu       sync.Mutex
-	console  *BotConsole
-	ctx      context.Context
-	started  bool
+	mu      sync.Mutex
+	console *BotConsole
+	ctx     context.Context
+	started bool
 }
 
 // NewHeadlessConsole 创建不读取 stdin 的终端入口

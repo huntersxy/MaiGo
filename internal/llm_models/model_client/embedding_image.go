@@ -32,11 +32,28 @@ func (c *openAIEmbeddingClient) EmbedImage(ctx context.Context, input ImageEmbed
 	}
 
 	extraParams := imageExtraParams(c.cfg.ExtraParams)
+	delete(extraParams, embeddingProtocolKey)
+	stripEmbeddingForeignExtraKeys(extraParams)
 	// 显式模板优先；该路径没有客户端指纹，沿用编排器兜底算法
 	if hasImageEmbeddingTemplateKey(extraParams) {
 		protocolHash, err := defaultImageEmbeddingProtocolHash(extraParams)
 		if err != nil {
 			return EmbeddingResult{}, err
+		}
+		return c.embedImageWithTemplate(ctx, extraParams, input, protocolHash)
+	}
+	explicitProtocol, err := embeddingProtocolOverride(c.cfg.ExtraParams)
+	if err != nil {
+		return EmbeddingResult{}, err
+	}
+	if explicitProtocol == embeddingProtocolDashScope || explicitProtocol == embeddingProtocolArk {
+		return c.embedImageNative(ctx, explicitProtocol, input)
+	}
+	if explicitProtocol == embeddingProtocolSilicon {
+		extraParams["image_embedding_input"] = map[string]any{"image": "{data_uri}"}
+		protocolHash, hashErr := buildCompatibleImageEmbeddingFingerprint(extraParams["image_embedding_input"].(map[string]any), extraParams)
+		if hashErr != nil {
+			return EmbeddingResult{}, hashErr
 		}
 		return c.embedImageWithTemplate(ctx, extraParams, input, protocolHash)
 	}
@@ -133,13 +150,16 @@ func (c *openAIEmbeddingClient) embedImageNative(ctx context.Context, protocol s
 	if err := validateImageEmbeddingTransport(c.cfg.BaseURL); err != nil {
 		return EmbeddingResult{}, err
 	}
+	nativeExtraParams := imageExtraParams(c.cfg.ExtraParams)
+	delete(nativeExtraParams, embeddingProtocolKey)
+	stripEmbeddingForeignExtraKeys(nativeExtraParams)
 	nativeRequest, err := buildNativeImageEmbeddingRequest(
 		protocol,
 		c.cfg.BaseURL,
 		c.cfg.Model,
 		input.Bytes,
 		strings.TrimSpace(input.MIMEType),
-		c.cfg.ExtraParams,
+		nativeExtraParams,
 	)
 	if err != nil {
 		return EmbeddingResult{}, err

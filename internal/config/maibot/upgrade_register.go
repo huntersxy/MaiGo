@@ -29,7 +29,8 @@ func registerDefaultUpgrades(r *UpgradeRegistry) {
 	r.Register("8.16.18", "8.16.25", noopBotUpgrade)
 	r.Register("8.16.19", "8.16.25", noopBotUpgrade)
 	r.Register("8.16.25", "8.16.37", noopBotUpgrade)
-	r.Register("8.16.37", BotConfigTargetVersion, noopBotUpgrade)
+	r.Register("8.16.37", "8.16.46", upgradeFiniteAgentAcpTimeout)
+	r.Register("8.16.46", BotConfigTargetVersion, noopBotUpgrade)
 
 	// model_config：锚点 1.17.17（MODEL_CONFIG_UPGRADE_HOOKS）
 	r.RegisterModel("0.0.0", "1.17.17", upgradeLabelLegacyModelTypes)

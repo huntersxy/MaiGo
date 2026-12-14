@@ -159,11 +159,30 @@ func (c *openAIEmbeddingClient) EmbedTextsConcurrent(ctx context.Context, texts 
 }
 
 func (c *openAIEmbeddingClient) embedTextOnce(ctx context.Context, text string) (EmbeddingResult, error) {
+	protocol, err := resolveNativeEmbeddingProtocol(c.cfg.BaseURL, c.cfg.ExtraParams)
+	if err != nil {
+		return EmbeddingResult{}, err
+	}
+	if protocol == embeddingProtocolDashScope || protocol == embeddingProtocolArk {
+		return c.embedTextNative(ctx, protocol, text)
+	}
+	extraParams := imageExtraParams(c.cfg.ExtraParams)
+	delete(extraParams, embeddingProtocolKey)
+	stripEmbeddingForeignExtraKeys(extraParams)
+	for _, key := range []string{"image_embedding_input", "image_embedding_body", "embedding_path", "embedding_input", "embedding_body", "embedding_response_path"} {
+		delete(extraParams, key)
+	}
+	// 未配置时默认发送 float；显式 omit 时省略字段
+	if raw, exists := extraParams["encoding_format"]; !exists {
+		extraParams["encoding_format"] = "float"
+	} else if text, _ := raw.(string); text == "" || strings.EqualFold(text, "omit") {
+		delete(extraParams, "encoding_format")
+	}
 	params := openai.EmbeddingNewParams{
 		Model: openai.EmbeddingModel(c.cfg.Model),
 		Input: openai.EmbeddingNewParamsInputUnion{OfString: param.NewOpt(text)},
 	}
-	overrides, err := splitOpenAIRequestOverrides(c.cfg.ExtraParams)
+	overrides, err := splitOpenAIRequestOverrides(extraParams)
 	if err != nil {
 		return EmbeddingResult{}, err
 	}

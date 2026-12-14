@@ -117,17 +117,21 @@ func (b *Bridge) DialTCP(ctx context.Context, addr string, token string, timeout
 		return fmt.Errorf("acpagent: TCP 连接失败: %w", err)
 	}
 
+	var preBuffered *bufio.Reader
 	if token != "" {
-		if err := writeDesktopAuth(conn, token, dialTimeout); err != nil {
+		reader, err := writeDesktopAuth(conn, token, dialTimeout)
+		if err != nil {
 			_ = conn.Close()
 			return err
 		}
+		preBuffered = reader
 	}
 
 	b.mu.Lock()
 	b.conn = conn
 	b.stdin = conn
 	b.stdout = ioReadCloserConn{Conn: conn}
+	b.reader = preBuffered
 	b.failure = nil
 	b.startReadLocked()
 	b.mu.Unlock()
@@ -142,26 +146,31 @@ func (c ioReadCloserConn) Close() error {
 	return nil
 }
 
-func writeDesktopAuth(conn net.Conn, token string, timeout time.Duration) error {
+func writeDesktopAuth(conn net.Conn, token string, timeout time.Duration) (*bufio.Reader, error) {
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
 	if err := WriteFrame(conn, map[string]any{"token": token}); err != nil {
-		return err
+		return nil, err
 	}
 	reader := bufio.NewReader(conn)
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
-		return fmt.Errorf("dsh Desktop 桥接认证失败: %w", err)
+		return nil, fmt.Errorf("dsh Desktop 桥接认证失败: %w", err)
 	}
 	var resp map[string]any
 	if err := sonic.ConfigStd.Unmarshal(line, &resp); err != nil {
-		return fmt.Errorf("dsh Desktop 桥接认证响应无效: %w", err)
+		return nil, fmt.Errorf("dsh Desktop 桥接认证响应无效: %w", err)
 	}
-	if resp["authenticated"] != true {
-		return fmt.Errorf("dsh Desktop 桥接认证失败")
+	authenticated, _ := resp["authenticated"].(bool)
+	okFlag, _ := resp["ok"].(bool)
+	if !authenticated && !okFlag {
+		if detail := strings.TrimSpace(stringValue(resp["error"])); detail != "" {
+			return nil, fmt.Errorf("dsh Desktop 桥接认证失败：%s", detail)
+		}
+		return nil, fmt.Errorf("dsh Desktop 桥接认证失败")
 	}
-	return nil
+	return reader, nil
 }
 
 func lookPathIn(name, pathList string) (string, error) {

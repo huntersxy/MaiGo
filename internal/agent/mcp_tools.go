@@ -53,19 +53,25 @@ type AgentToolHost interface {
 	RecentAgentMessages(ctx context.Context, target string, limit int) (map[string]any, error)
 }
 
-// ToolMCPServer 对齐 mcp_server.ToolMCPServer：本机 Streamable HTTP + Bearer 认证
+// ToolMCPServer 对齐 mcp_server.ToolMCPServer：本机 Streamable HTTP + Bearer 认证 + DNS Rebinding 防护
 type ToolMCPServer struct {
-	server     *mcpserver.MCPServer
-	httpServer *mcpserver.StreamableHTTPServer
-	listener   net.Listener
-	token      string
-	path       string
-	mu         sync.Mutex
-	closed     bool
+	server        *mcpserver.MCPServer
+	httpServer    *mcpserver.StreamableHTTPServer
+	listener      net.Listener
+	requestedPort int
+	token         string
+	path          string
+	mu            sync.Mutex
+	closed        bool
 }
 
-// NewToolMCPServer 注册工具；空列表也允许，便于真实报告未接线的能力
+// NewToolMCPServer 注册工具，默认使用系统分配端口
 func NewToolMCPServer(providers []ToolProvider) *ToolMCPServer {
+	return NewToolMCPServerWithPort(providers, 0)
+}
+
+// NewToolMCPServerWithPort 注册工具并允许指定固定本机端口（0 表示随机端口）
+func NewToolMCPServerWithPort(providers []ToolProvider, port int) *ToolMCPServer {
 	s := mcpserver.NewMCPServer("maibot-agent", "1.0.0")
 	for _, provider := range providers {
 		if provider == nil {
@@ -86,7 +92,10 @@ func NewToolMCPServer(providers []ToolProvider) *ToolMCPServer {
 			})
 		}
 	}
-	return &ToolMCPServer{server: s, path: "/mcp"}
+	if port < 0 {
+		port = 0
+	}
+	return &ToolMCPServer{server: s, path: "/mcp", requestedPort: port}
 }
 
 func toolInputSchema(raw map[string]any) mcp.ToolInputSchema {
@@ -138,14 +147,15 @@ func toolResultToMCP(result ToolResult) (*mcp.CallToolResult, error) {
 	return out, nil
 }
 
-// Start 监听 127.0.0.1；返回可供 mount 的描述
+// Start 监听 127.0.0.1:<port>
 func (s *ToolMCPServer) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listener != nil {
 		return fmt.Errorf("acpagent: MCP 工具服务已启动")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := fmt.Sprintf("127.0.0.1:%d", s.requestedPort)
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("ACP 工具服务启动失败: %w", err)
 	}
@@ -163,10 +173,6 @@ func (s *ToolMCPServer) Start() error {
 	)
 	mux := http.NewServeMux()
 	mux.Handle(s.path, s)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"service":"maibot-agent","transport":"streamable-http","endpoint":"/mcp"}`))
-	})
 	go func() {
 		_ = http.Serve(listener, mux)
 	}()
@@ -183,7 +189,7 @@ func (s *ToolMCPServer) Port() int {
 	return s.listener.Addr().(*net.TCPAddr).Port
 }
 
-// Mount 返回 ACP session/new 的 mcpServers 配置
+// Mount 返回 ACP session/new 的 HTTP mcpServers 配置
 func (s *ToolMCPServer) Mount() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,7 +207,7 @@ func (s *ToolMCPServer) Mount() map[string]any {
 	}
 }
 
-// Close 关闭监听；对齐 Python close 的 should_exit + 有限等待
+// Close 关闭监听
 func (s *ToolMCPServer) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -233,9 +239,12 @@ func (s *ToolMCPServer) Close(ctx context.Context) error {
 }
 
 func (s *ToolMCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	if !s.hostAllowed(r) {
+		http.Error(w, "Invalid Host header", http.StatusMisdirectedRequest)
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+		http.Error(w, "Origin not allowed", http.StatusForbidden)
 		return
 	}
 	if !s.authorized(r) {
@@ -243,11 +252,28 @@ func (s *ToolMCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if s.httpServer == nil {
+	if r.Method == http.MethodGet {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.Lock()
+	srv := s.httpServer
+	s.mu.Unlock()
+	if srv == nil {
 		http.Error(w, "MCP 工具服务未启动", http.StatusServiceUnavailable)
 		return
 	}
-	s.httpServer.ServeHTTP(w, r)
+	srv.ServeHTTP(w, r)
+}
+
+func (s *ToolMCPServer) hostAllowed(r *http.Request) bool {
+	port := s.Port()
+	if port <= 0 {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	return host == fmt.Sprintf("127.0.0.1:%d", port) || host == fmt.Sprintf("localhost:%d", port)
 }
 
 func (s *ToolMCPServer) authorized(r *http.Request) bool {

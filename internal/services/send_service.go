@@ -69,6 +69,8 @@ type SendResult struct {
 	PlatformMessageID string                   `json:"platform_message_id"`
 	HistorySynced     bool                     `json:"history_synced"`
 	Batch             platformio.DeliveryBatch `json:"-"`
+	// PostDeliveryErrors 平台确认送达后失败的处理步骤，不影响已送达回执
+	PostDeliveryErrors []string `json:"post_delivery_errors,omitempty"`
 }
 
 // MaisakaSentMessage 是同步到 Maisaka 内部历史的已发送消息
@@ -417,34 +419,44 @@ func (s *SendService) Send(ctx context.Context, request SendRequest, options Sen
 		plainText, forwardDrafts = messagereceive.DescribeForward(*request.Forward)
 		request.PlainText = plainText
 	}
+	postDeliveryErrors := make([]string, 0, 3)
 	if options.StorageMessage {
 		if err := s.storeSentMessage(ctx, request, finalID, platformMessageID, forwardDrafts); err != nil {
-			return SendResult{}, err
+			postDeliveryErrors = append(postDeliveryErrors, "storage")
+			zap.L().Error("消息已送达，但写入数据库失败",
+				zap.String("message_id", finalID), zap.String("session_id", request.SessionID), zap.Error(err))
 		}
 	}
 	s.recordSentEmojiUsage(ctx, segments)
 	historySynced := false
 	if options.SyncToMaisakaHistory {
 		historySynced = s.syncSentMessageToHistory(ctx, request, finalID, platformMessageID, plainText, options.MaisakaSourceKind)
+		if !historySynced {
+			postDeliveryErrors = append(postDeliveryErrors, "history")
+		}
 	}
-	s.notifySentMessage(ctx, request, finalID, platformMessageID, plainText, string(chatType))
+	if err := s.notifySentMessage(ctx, request, finalID, platformMessageID, plainText, string(chatType)); err != nil {
+		postDeliveryErrors = append(postDeliveryErrors, "memory")
+		zap.L().Error("消息已送达，但发送后记忆自动化失败",
+			zap.String("message_id", finalID), zap.String("session_id", request.SessionID), zap.Error(err))
+	}
 	// 对齐 Python send_service.py:1127 的 debug 日志：按组件类型描述本次发送
 	zap.L().Debug("发送消息",
 		zap.String("sequence", describeMessageSequence(request.Segments)),
 		zap.String("session_id", request.SessionID),
 		zap.String("preview", buildOutboundLogPreview(plainText, request.Segments, 160)))
-	return SendResult{MessageID: finalID, PlatformMessageID: platformMessageID, HistorySynced: historySynced, Batch: batch}, nil
+	return SendResult{MessageID: finalID, PlatformMessageID: platformMessageID, HistorySynced: historySynced, Batch: batch, PostDeliveryErrors: postDeliveryErrors}, nil
 }
 
 // notifySentMessage 在成功发送并完成落库/历史同步后通知记忆自动化
 // 钩子失败只记录真实错误，不回滚已成功的发送
-func (s *SendService) notifySentMessage(ctx context.Context, request SendRequest, messageID, platformMessageID, plainText, chatType string) {
+func (s *SendService) notifySentMessage(ctx context.Context, request SendRequest, messageID, platformMessageID, plainText, chatType string) error {
 	hook := s.sentHook
 	if hook == nil {
 		hook = currentDefaultSendMessageHook()
 	}
 	if hook == nil {
-		return
+		return nil
 	}
 	event := ServiceSentMessage{
 		MessageID: messageID, PlatformMessageID: platformMessageID, SessionID: request.SessionID,
@@ -453,8 +465,9 @@ func (s *SendService) notifySentMessage(ctx context.Context, request SendRequest
 		ReplyToMessageID: request.ReplyToMessageID, Timestamp: time.Now(),
 	}
 	if err := hook.OnServiceMessageSent(ctx, event); err != nil {
-		zap.L().Warn("发送后记忆自动化失败", zap.String("message_id", messageID), zap.Error(err))
+		return err
 	}
+	return nil
 }
 
 func (s *SendService) typingDuration(request SendRequest, plainText string) time.Duration {

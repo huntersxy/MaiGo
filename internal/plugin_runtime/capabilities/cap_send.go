@@ -8,7 +8,7 @@ import (
 )
 
 // _build_send_result 对齐 core.py _build_send_result
-func buildSendResult(args map[string]any, sent bool, messageID, errorText string) map[string]any {
+func buildSendResult(args map[string]any, sent bool, messageID, errorText string, postDeliveryErrors ...string) map[string]any {
 	result := map[string]any{"success": sent}
 	if truthyPayloadValue(args["return_details"]) {
 		trimmed := strings.TrimSpace(messageID)
@@ -18,6 +18,9 @@ func buildSendResult(args map[string]any, sent bool, messageID, errorText string
 		}
 		result["sent"] = sent
 		result["message_id"] = id
+		if len(postDeliveryErrors) > 0 {
+			result["post_delivery_errors"] = append([]string(nil), postDeliveryErrors...)
+		}
 	}
 	if errorText != "" {
 		result["error"] = errorText
@@ -221,6 +224,6 @@ func makeSendCapabilityHandler(sender PluginSendPort, capability string) Capabil
 		if err != nil {
 			return buildSendResult(args, false, "", err.Error()), nil
 		}
-		return buildSendResult(args, result.Sent, result.MessageID, ""), nil
+		return buildSendResult(args, result.Sent, result.MessageID, "", result.PostDeliveryErrors...), nil
 	}
 }

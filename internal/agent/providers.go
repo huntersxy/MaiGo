@@ -15,13 +15,25 @@ type FileToolHost = filesvc.FileToolHost
 
 // AgentToolProvider 对齐 src/agent/provider.py
 type AgentToolProvider struct {
-	host   AgentToolHost
-	status func() map[string]any
+	host         AgentToolHost
+	status       func() map[string]any
+	cancelTask   func(taskID, scopeKey string) (map[string]any, error)
+	resetSession func(scopeKey string) (map[string]any, error)
 }
 
-// NewAgentToolProvider 创建传话与状态工具提供者
-func NewAgentToolProvider(host AgentToolHost, status func() map[string]any) *AgentToolProvider {
-	return &AgentToolProvider{host: host, status: status}
+// NewAgentToolProvider 创建传话、状态与会话控制工具提供者
+func NewAgentToolProvider(
+	host AgentToolHost,
+	status func() map[string]any,
+	cancelTask func(taskID, scopeKey string) (map[string]any, error),
+	resetSession func(scopeKey string) (map[string]any, error),
+) *AgentToolProvider {
+	return &AgentToolProvider{
+		host:         host,
+		status:       status,
+		cancelTask:   cancelTask,
+		resetSession: resetSession,
+	}
 }
 
 // ProviderName 实现 ToolProvider
@@ -29,7 +41,12 @@ func (p *AgentToolProvider) ProviderName() string { return "agent" }
 
 // Tools 实现 ToolProvider
 func (p *AgentToolProvider) Tools() []ToolDefinition {
-	return toolDefinitions(agentfiles.AgentSpecs(), &agentToolsAdapter{agent: p.host, status: p.status})
+	return toolDefinitions(agentfiles.AgentSpecs(), &agentToolsAdapter{
+		agent:        p.host,
+		status:       p.status,
+		cancelTask:   p.cancelTask,
+		resetSession: p.resetSession,
+	})
 }
 
 // FileToolProvider 对齐 src/files/provider.py
@@ -96,8 +113,10 @@ func toolDefinitions(specs []agentfiles.Spec, host agentfiles.Host) []ToolDefini
 }
 
 type agentToolsAdapter struct {
-	agent  AgentToolHost
-	status func() map[string]any
+	agent        AgentToolHost
+	status       func() map[string]any
+	cancelTask   func(taskID, scopeKey string) (map[string]any, error)
+	resetSession func(scopeKey string) (map[string]any, error)
 }
 
 func (a *agentToolsAdapter) TellAgent(ctx context.Context, text, target string, images []string) (map[string]any, error) {
@@ -129,4 +148,18 @@ func (a *agentToolsAdapter) AgentRecent(ctx context.Context, target string, limi
 		return nil, fmt.Errorf("Agent 最近消息通道未接线")
 	}
 	return a.agent.RecentAgentMessages(ctx, target, limit)
+}
+
+func (a *agentToolsAdapter) AgentCancel(_ context.Context, taskID, scopeKey string) (map[string]any, error) {
+	if a.cancelTask == nil {
+		return nil, fmt.Errorf("Agent 任务取消通道未接线")
+	}
+	return a.cancelTask(taskID, scopeKey)
+}
+
+func (a *agentToolsAdapter) AgentResetSession(_ context.Context, scopeKey string) (map[string]any, error) {
+	if a.resetSession == nil {
+		return nil, fmt.Errorf("Agent 会话重置通道未接线")
+	}
+	return a.resetSession(scopeKey)
 }

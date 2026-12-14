@@ -286,7 +286,7 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 			logger.Info("attach_emoji resolution=resolved", zap.String("emoji_hash", resolved.Hash))
 		}
 	}
-	pictures, err := resolveReplyPictures(tc, input.AttachPic)
+	pictures, err := resolveReplyPictures(ctx, tc, input.AttachPic)
 	if err != nil {
 		return &maisakaStubOutput{Success: false, Message: err.Error()}, nil
 	}
@@ -335,7 +335,7 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 		return &maisakaStubOutput{Success: false, Message: err.Error()}, nil
 	}
 	voiceMode, voiceErr := resolveAttachVoiceMode(ctx, input.AttachVoice)
-	if voiceErr != nil {
+	if voiceErr != nil && !maisaka.RecordSupplementFailure(ctx, "语音附件") {
 		return &maisakaStubOutput{Success: false, Message: voiceErr.Error()}, nil
 	}
 	if voiceMode == VoiceModeOnly {
@@ -344,16 +344,19 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 			if out.markDeliveryUnconfirmed(err) {
 				return out, nil
 			}
-			return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
+			if !maisaka.RecordSupplementFailure(ctx, "语音附件") {
+				return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
+			}
+		} else {
+			out := &ReplyOutput{
+				Success: true, Message: "发言成功", Content: content, ReplyTo: replyTo,
+				MsgID: strings.TrimSpace(input.MsgID), Sent: true, SetQuote: replyTo != 0, EffectiveSetQuote: replyTo != 0,
+			}
+			if tc != nil && tc.RecordReplyTarget != nil {
+				tc.RecordReplyTarget(strconv.FormatInt(replyTo, 10), content)
+			}
+			return finishReplyAttachments(ctx, tc, out, replyTo, pictures, emojiAttachment, emojiResolveErr, afterReply, input.WaitSeconds)
 		}
-		out := &ReplyOutput{
-			Success: true, Message: "发言成功", Content: content, ReplyTo: replyTo,
-			MsgID: strings.TrimSpace(input.MsgID), Sent: true, SetQuote: replyTo != 0, EffectiveSetQuote: replyTo != 0,
-		}
-		if tc != nil && tc.RecordReplyTarget != nil {
-			tc.RecordReplyTarget(strconv.FormatInt(replyTo, 10), content)
-		}
-		return finishReplyAttachments(ctx, tc, out, replyTo, pictures, emojiAttachment, emojiResolveErr, afterReply, input.WaitSeconds)
 	}
 	out, outcome, err := sendReplyContent(replyer.WithPostProcessOptions(ctx, postProcess), content, replyTo, mentions)
 	if err != nil {
@@ -394,7 +397,9 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 			if out.markDeliveryUnconfirmed(err) {
 				return out, nil
 			}
-			return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
+			if !maisaka.RecordSupplementFailure(ctx, "语音附件") {
+				return &maisakaStubOutput{Success: false, Message: "生成语音附件失败：" + err.Error()}, nil
+			}
 		}
 	}
 	return finishReplyAttachments(ctx, tc, out, replyTo, pictures, emojiAttachment, emojiResolveErr, afterReply, input.WaitSeconds)
@@ -422,8 +427,16 @@ func finishReplyAttachments(ctx context.Context, tc *ToolContext, out *ReplyOutp
 				if out.markDeliveryUnconfirmed(err) {
 					return out, nil
 				}
+				if maisaka.RecordSupplementFailure(ctx, "图片") {
+					continue
+				}
 				return nil, fmt.Errorf("发送回复图片失败: %w", err)
 			}
+		}
+	}
+	if tc == nil || tc.SendImageURLCallback == nil {
+		for range pictures {
+			maisaka.RecordSupplementFailure(ctx, "图片")
 		}
 	}
 	if emojiAttachment != nil {
@@ -555,21 +568,30 @@ type resolvedReplyPicture struct {
 	Description string
 }
 
-// resolveReplyPictures 在发送正文前解析全部图片附件，任一失败则整条回复失败
+// resolveReplyPictures 逐项解析图片附件，补充编排中的不可用图片跳过并记入回执
 // 字段归一化与错误文案对齐 Python _resolve_image_attachment 与 resolve_context_image
-func resolveReplyPictures(tc *ToolContext, pictures []ReplyAttachPicture) ([]resolvedReplyPicture, error) {
+func resolveReplyPictures(ctx context.Context, tc *ToolContext, pictures []ReplyAttachPicture) ([]resolvedReplyPicture, error) {
 	out := make([]resolvedReplyPicture, 0, len(pictures))
 	for _, picture := range pictures {
 		if tc == nil || tc.ResolvePicture == nil {
+			if maisaka.RecordSupplementFailure(ctx, "图片") {
+				continue
+			}
 			return nil, fmt.Errorf("图片附件解析能力未初始化。")
 		}
 		target := picture.pictureTarget()
 		index := picture.pictureIndex()
 		path, description, err := tc.ResolvePicture(target, index)
 		if err != nil {
+			if maisaka.RecordSupplementFailure(ctx, "图片") {
+				continue
+			}
 			return nil, err
 		}
 		if strings.TrimSpace(path) == "" {
+			if maisaka.RecordSupplementFailure(ctx, "图片") {
+				continue
+			}
 			return nil, fmt.Errorf("目标图片数据不可读取：%s，index=%d", maisakactx.ImageReference(target), index)
 		}
 		out = append(out, resolvedReplyPicture{Path: path, Description: description})
@@ -1376,6 +1398,9 @@ func catalogForToolSearch(tc *ToolContext) []ToolCatalogEntry {
 	out := make([]ToolCatalogEntry, 0, len(tc.ToolCatalog))
 	for _, entry := range tc.ToolCatalog {
 		if !entry.Deferred {
+			continue
+		}
+		if _, blocked := tc.BlockedBuiltinTools[entry.Name]; blocked {
 			continue
 		}
 		out = append(out, entry)

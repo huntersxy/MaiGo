@@ -142,11 +142,12 @@ func (s *MessageTurnScheduler) Evaluate(pendingCount int) TurnGateResult {
 	frequency := runtime.EffectiveReplyFrequency()
 	state := runtime.AgentState()
 	if state == StateWait && !runtime.IsReplyFrequencySilent() {
-		if !runtime.IsGroupSession() {
+		result := s.evaluateScene(pendingCount, frequency)
+		if !runtime.IsGroupSession() && result.ShouldTrigger() {
 			s.setAcceptedWait()
 			return TurnGateResult{Decision: DecisionTrigger, Detail: "私聊收到新消息，提前结束 wait 并进入 Planner"}
 		}
-		return s.evaluateScene(pendingCount, frequency)
+		return result
 	}
 	if runtime.IsReplyFrequencySilent() {
 		return TurnGateResult{Decision: DecisionTrigger, Detail: fmt.Sprintf("调度=静默消费 频率=%.3f", frequency)}

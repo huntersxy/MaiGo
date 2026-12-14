@@ -4,6 +4,9 @@ planner_enabled = false
 planner_sessions = []
 connection = "dsh"
 desktop_manifest = ""
+session_scope = "per_chat"
+max_chat_sessions = 8
+max_concurrent_turns = 1
 acp_command = "dsh"
 acp_args = []
 acp_cwd = ""
@@ -11,6 +14,10 @@ acp_remote_cwd = ""
 mcp_port = 0
 acp_model = ""
 acp_timeout = 60
+acp_turn_timeout = 600
+acp_idle_timeout = 0
+acp_approval_timeout = 1800
+acp_permission_policy = "full_access"
 
 [agent.acp_env]
 
@@ -95,6 +102,7 @@ chat_prompts = []
 files = false
 load_all_tools = false
 tool_search_inject_top_level = false
+strip_assistant_messages = false
 tool_result_condense = false
 tool_result_condense_threshold = 3000
 planner_subagent = false

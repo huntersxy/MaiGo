@@ -1,6 +1,7 @@
 package maisaka
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -34,12 +35,44 @@ func NewTextComponent(text string) SupplementComponent {
 	return SupplementComponent{Kind: "text", Text: text}
 }
 
+type supplementContextKey struct{}
+
+// WithReplySupplement 仅在补充编排发送期间收集附件错误，普通 reply 仍返回原错误。
+func WithReplySupplement(ctx context.Context, s *ReplySupplement) context.Context {
+	return context.WithValue(ctx, supplementContextKey{}, s)
+}
+
+func RecordSupplementFailure(ctx context.Context, item string) bool {
+	s, _ := ctx.Value(supplementContextKey{}).(*ReplySupplement)
+	if s == nil {
+		return false
+	}
+	s.FailedItems = append(s.FailedItems, item)
+	return true
+}
+
+// FailedSupplementItems 保留首次出现顺序，回执中同类附件只列一次。
+func FailedSupplementItems(metadata map[string]any) string {
+	detail, _ := metadata["reply_supplement"].(map[string]any)
+	items, _ := detail["failed_items"].([]string)
+	var names []string
+	seen := map[string]bool{}
+	for _, item := range items {
+		if !seen[item] {
+			names = append(names, item)
+			seen[item] = true
+		}
+	}
+	return strings.Join(names, "、")
+}
+
 // ReplySupplement 解析完成的编排结果
 type ReplySupplement struct {
-	Plan       ReplySupplementPlan
-	Quote      *ContextMessage
-	Components []*SupplementComponent
-	Metadata   map[string]any
+	FailedItems []string
+	Plan        ReplySupplementPlan
+	Quote       *ContextMessage
+	Components  []*SupplementComponent
+	Metadata    map[string]any
 }
 
 // ReplyMessageBody 一条待发送正文，Compose 会按编排展开

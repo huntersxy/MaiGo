@@ -143,6 +143,7 @@ func (h *Host) UnregisterPlugin(pluginID string) (int, bool) {
 	if h.authorization != nil {
 		h.authorization.Revoke(pluginID)
 	}
+	h.ClearBuiltinToolBlocks(pluginID)
 	h.mu.Lock()
 	_, existed := h.plugins[pluginID]
 	delete(h.plugins, pluginID)

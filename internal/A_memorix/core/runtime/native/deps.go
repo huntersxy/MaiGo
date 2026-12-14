@@ -283,13 +283,13 @@ func (r *Runtime) runtimeConfigDeps() services.RuntimeConfigDeps {
 // runtimeDependencyDeps 绑定持久化回调
 func (r *Runtime) runtimeDependencyDeps() services.RuntimeDependencyDeps {
 	return services.RuntimeDependencyDeps{
-		MetadataStoreGetter:          func() any { return storeRef(r.metadataStore) },
-		VectorStoreGetter:            func() any { return storeRef(r.vectorStore) },
-		ParagraphVectorStoreGetter:   func() any { return storeRef(r.paragraphVectorStore) },
-		GraphVectorStoreGetter:       func() any { return storeRef(r.graphVectorStore) },
-		GraphStoreGetter:             func() any { return storeRef(r.graphStore) },
-		GraphProjectionLock:          &r.graphProjectionMu,
-		DualVectorPoolsEnabled:       func() bool { return r.kernel.DualVectorPoolsEnabled() },
+		MetadataStoreGetter:        func() any { return storeRef(r.metadataStore) },
+		VectorStoreGetter:          func() any { return storeRef(r.vectorStore) },
+		ParagraphVectorStoreGetter: func() any { return storeRef(r.paragraphVectorStore) },
+		GraphVectorStoreGetter:     func() any { return storeRef(r.graphVectorStore) },
+		GraphStoreGetter:           func() any { return storeRef(r.graphStore) },
+		GraphProjectionLock:        &r.graphProjectionMu,
+		DualVectorPoolsEnabled:     func() bool { return r.kernel.DualVectorPoolsEnabled() },
 		BuildRelationWriteService: func() any {
 			return r.relationWriteService
 		},

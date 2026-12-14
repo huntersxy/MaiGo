@@ -380,28 +380,58 @@ func (e *AgentReplyExecutor) ReplyFromContent(ctx context.Context, content strin
 		if e.ReplyTool == nil {
 			return maisaka.ToolExecutionResult{Success: false, Message: "缺少 reply 工具发送端口"}
 		}
+		ctx = maisaka.WithReplySupplement(ctx, supplement)
 		arguments, emojis := buildReplySupplementArguments(ctx, activeArgs, replyText, supplement, e.ResolveEmoji)
-		if len(emojis) > 0 && e.SendEmojiAttachment == nil {
-			return maisaka.ToolExecutionResult{Success: false, Message: "缺少表情发送端口"}
-		}
 		result := e.ReplyTool(ctx, arguments)
-		if !result.Success {
-			return result
-		}
-		for _, attachment := range emojis {
-			if err := e.SendEmojiAttachment(ctx, attachment); err != nil {
-				result.Message = fmt.Sprintf("正文已发送，补充表情发送失败：%v", err)
-				if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
-					result.Success = false
-					if result.Metadata == nil {
-						result.Metadata = map[string]any{}
-					}
-					result.Metadata[platformio.DeliveryUnconfirmedKey] = true
+		if result.Success {
+			for _, attachment := range emojis {
+				if e.SendEmojiAttachment == nil {
+					maisaka.RecordSupplementFailure(ctx, "表情包")
+					continue
 				}
-				return result
+				if err := e.SendEmojiAttachment(ctx, attachment); err != nil {
+					if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+						result.Success = false
+						result.Message = "补充表情投递未确认，本轮不自动重发"
+						if result.Metadata == nil {
+							result.Metadata = map[string]any{}
+						}
+						result.Metadata[platformio.DeliveryUnconfirmedKey] = true
+						break
+					}
+					maisaka.RecordSupplementFailure(ctx, "表情包")
+					zap.L().Warn("补充表情发送失败", zap.Error(err))
+				}
 			}
 		}
-		return maisaka.ToolExecutionResult{Success: true, Content: replyText, Message: "回复已发送"}
+		if result.Metadata == nil {
+			result.Metadata = map[string]any{}
+		}
+		if supplement.Metadata == nil {
+			supplement.Metadata = map[string]any{}
+		}
+		if supplement.Metadata["status"] != "failed" {
+			supplement.Metadata["status"] = "completed"
+		}
+		if len(supplement.FailedItems) > 0 {
+			if supplement.Metadata["status"] != "failed" {
+				supplement.Metadata["status"] = "partial"
+			}
+			supplement.Metadata["failed_items"] = supplement.FailedItems
+		}
+		result.Metadata["reply_supplement"] = supplement.Metadata
+		if detail, ok := result.Metadata["monitor_detail"].(map[string]any); ok && detail != nil {
+			detail["reply_supplement"] = supplement.Metadata
+		}
+		if result.Success {
+			if result.Content == "" {
+				result.Content = replyText
+			}
+			if failed := maisaka.FailedSupplementItems(result.Metadata); failed != "" {
+				result.Content += "。未发送的补充内容：" + failed + "。"
+			}
+		}
+		return result
 	}
 	if e.Speak == nil {
 		return maisaka.ToolExecutionResult{Success: false, Message: "回复执行端口未注入"}
@@ -452,7 +482,11 @@ func (e *AgentReplyExecutor) generateReplyAndSupplement(ctx context.Context, con
 	if supp.err != nil || supp.supplement == nil {
 		// 补充失败只跳过补充，正文成功即可继续发送
 		if supp.err != nil {
-			zap.L().Error("回复补充生成失败，跳过补充并继续发送正文", zap.Error(supp.err))
+			zap.L().Warn("回复补充生成失败，跳过补充并继续发送正文", zap.Error(supp.err))
+			return strings.TrimSpace(text.text), &maisaka.ReplySupplement{
+				Quote: target, FailedItems: []string{"补充编排"},
+				Metadata: map[string]any{"status": "failed", "error": supp.err.Error()},
+			}, nil
 		}
 		return strings.TrimSpace(text.text), nil, nil
 	}
@@ -556,7 +590,7 @@ func (t *AgentToolRuntime) AvailableTools(ctx context.Context) ([]maisaka.ToolSp
 		}
 		spec := maisaka.ToolSpec{Name: info.Name, Description: info.Desc, Deferred: deferred[info.Name]}
 		spec = maisaka.AnnotateBuiltinToolSpec(spec)
-		if !t.builtinToolAllowed(info.Name) {
+		if !t.builtinToolAllowed(info.Name) || t.runtimeBlocksBuiltin(info.Name) {
 			continue
 		}
 		if !desktopPetToolVisible(ctx, info.Name) {
@@ -713,8 +747,16 @@ func (t *AgentToolRuntime) injectReplyerContent(ctx context.Context, kind string
 
 // Invoke 执行一次工具调用；工具结果后处理仍由 Eino hook 负责
 func (t *AgentToolRuntime) Invoke(ctx context.Context, invocation maisaka.ToolInvocation) (maisaka.ToolExecutionResult, error) {
+	return t.invoke(ctx, invocation, false)
+}
+
+// generatedReply 仅由宿主补充编排入口设置，模型参数不能跳过正文生成。
+func (t *AgentToolRuntime) invoke(ctx context.Context, invocation maisaka.ToolInvocation, generatedReply bool) (maisaka.ToolExecutionResult, error) {
 	if t == nil || t.Agent == nil {
 		return maisaka.ToolExecutionResult{}, fmt.Errorf("工具运行时未绑定 Agent")
+	}
+	if t.runtimeBlocksBuiltin(invocation.ToolName) {
+		return maisaka.ToolExecutionResult{ToolName: invocation.ToolName, Message: "当前会话不可用工具：" + invocation.ToolName}, nil
 	}
 	if invocation.ToolName == maisaka.ToolToolSearchName && t.Runtime != nil {
 		defer func() {
@@ -795,7 +837,7 @@ func (t *AgentToolRuntime) Invoke(ctx context.Context, invocation maisaka.ToolIn
 	execArgs := cloneToolArgumentsMap(invocation.Arguments)
 	execInvocation := invocation
 	execInvocation.Arguments = execArgs
-	if invocation.ToolName == "reply" {
+	if invocation.ToolName == "reply" && !generatedReply {
 		for _, internalKey := range []string{"_replyer_generated", "content", "text", "reply_to"} {
 			delete(execArgs, internalKey)
 		}
@@ -896,6 +938,11 @@ func (t *AgentToolRuntime) builtinToolAllowed(name string) bool {
 		return true
 	}
 	return maisaka.BuiltinToolEnabledByConfig(name, t.Runtime.BuiltinToolConfig())
+}
+
+// runtimeBlocksBuiltin 判断插件是否为当前会话禁用了该内置工具
+func (t *AgentToolRuntime) runtimeBlocksBuiltin(name string) bool {
+	return t != nil && t.Runtime != nil && t.Runtime.BuiltinToolBlocked(name)
 }
 
 // maisakaBuiltinConfig 从实例配置读取内置工具开关，对齐 Python _is_builtin_tool_enabled_by_config
@@ -1045,7 +1092,9 @@ func (a *Agent) buildMaisakaRuntime(kind string, targetID int64, session *Sessio
 		ToolResultCondense:  a.maisakaToolResultCondense,
 		LoadAllTools:        a.maisakaLoadAllTools,
 		InjectSearchedTools: a.injectSearchedTools,
-
+		BlockedBuiltinTools: func() map[string]struct{} {
+			return a.blockedBuiltinTools(kind, targetID, sessionID, isGroup)
+		},
 		DesktopScreenAllowed: func() bool {
 			bot := a.instanceBotConfig()
 			if bot == nil || !bot.DesktopPet.ScreenReadEnabled {
@@ -1219,11 +1268,11 @@ func (a *Agent) buildMaisakaRuntime(kind string, targetID int64, session *Sessio
 			return &supplement, nil
 		},
 		ReplyTool: func(callCtx context.Context, arguments map[string]any) maisaka.ToolExecutionResult {
-			result, err := toolRuntime.Invoke(callCtx, maisaka.ToolInvocation{
+			result, err := toolRuntime.invoke(callCtx, maisaka.ToolInvocation{
 				ToolName:  "reply",
 				Arguments: arguments,
 				CallID:    "reply_supplement",
-			})
+			}, true)
 			if err != nil {
 				return maisaka.ToolExecutionResult{Success: false, ToolName: "reply", Message: err.Error()}
 			}

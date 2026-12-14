@@ -8,7 +8,7 @@ type RuntimeState struct {
 	ready            bool
 	connected        bool
 	accountID        string // 官方 bot id
-	unifiedAccountID  string
+	unifiedAccountID string
 	botName          string
 	inboundReady     bool
 }

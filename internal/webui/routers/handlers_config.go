@@ -120,7 +120,8 @@ func (d Deps) handleConfigModelUpdate(w http.ResponseWriter, r *http.Request) {
 		if shared, ok := body["_shared_catalog"].(map[string]any); ok && revision == "" {
 			revision = strings.TrimSpace(stringValue(shared["revision"]))
 		}
-		if _, err := host.SaveEffectiveConfig(catalogPath, path, body, revision); err != nil {
+		nextRevision, err := host.SaveEffectiveConfig(catalogPath, path, body, revision)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 			return
 		}
@@ -128,7 +129,7 @@ func (d Deps) handleConfigModelUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置已保存",
-			"catalog_revision": maibotcfg.CatalogRevision(catalogPath), "warnings": modelConfigWarnings(body)})
+			"catalog_revision": nextRevision, "warnings": modelConfigWarnings(body)})
 		return
 	}
 	if err := writeTOMLDocument(path, body); err != nil {
@@ -320,14 +321,20 @@ func (d Deps) handleConfigModelSectionUpdate(w http.ResponseWriter, r *http.Requ
 		if requested := strings.TrimSpace(r.URL.Query().Get("catalog_revision")); requested != "" {
 			catalogRevision = requested
 		}
-		if _, err := host.SaveEffectiveConfig(catalogPath, path, doc, catalogRevision); err != nil {
+		nextRevision, err := host.SaveEffectiveConfig(catalogPath, path, doc, catalogRevision)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 			return
 		}
 		if !d.reloadModelConfigOrFail(w) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置节 '" + section + "' 已保存", "warnings": modelConfigWarnings(doc)})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":          true,
+			"message":          "配置节 '" + section + "' 已保存",
+			"catalog_revision": nextRevision,
+			"warnings":         modelConfigWarnings(doc),
+		})
 		return
 	}
 	if err := writeTOMLDocument(path, doc); err != nil {

@@ -1,6 +1,12 @@
 package maibot
 
-import "strings"
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
 
 // upgradeMigrateExpressionSelectionMode 对齐 8.14.40：vector → vector_intent
 func upgradeMigrateExpressionSelectionMode(bot *BotConfigFile) []string {
@@ -71,4 +77,51 @@ func upgradeMigrateWebUIHTTPBindings(bot *BotConfigFile) []string {
 		return nil
 	}
 	return reasons
+}
+
+// upgradeFiniteAgentAcpTimeout 对齐 8.16.46：旧配置允许正无穷 acp_timeout，迁移为有限默认值
+func upgradeFiniteAgentAcpTimeout(bot *BotConfigFile) []string {
+	if !isPositiveInfinityTimeout(bot.Agent.AcpTimeout) {
+		return nil
+	}
+	bot.Agent.AcpTimeout = 60
+	return []string{"agent.acp_timeout"}
+}
+
+func isPositiveInfinityTimeout(value any) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsInf(typed, 1)
+	case float32:
+		return math.IsInf(float64(typed), 1)
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
+		return err == nil && math.IsInf(parsed, 1)
+	default:
+		return false
+	}
+}
+
+// normalizeLegacyAgentAcpTimeoutRaw 在字段约束校验前把旧版本的非有限超时改为有限默认值
+func normalizeLegacyAgentAcpTimeoutRaw(raw []byte, version string) []byte {
+	if compareVersion(version, "8.16.46") >= 0 {
+		return raw
+	}
+	var document map[string]any
+	if err := toml.Unmarshal(raw, &document); err != nil {
+		return raw
+	}
+	agent, ok := document["agent"].(map[string]any)
+	if !ok {
+		return raw
+	}
+	if !isPositiveInfinityTimeout(agent["acp_timeout"]) {
+		return raw
+	}
+	agent["acp_timeout"] = 60.0
+	encoded, err := toml.Marshal(document)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }

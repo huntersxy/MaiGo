@@ -146,6 +146,8 @@ type RuntimeOptions struct {
 	ToolResultCondense  func() (enabled bool, threshold int)
 	LoadAllTools        func() bool
 	InjectSearchedTools func() bool
+	// BlockedBuiltinTools 返回当前会话被插件禁用的 MaiSaka 内置工具名
+	BlockedBuiltinTools func() map[string]struct{}
 	// OnlineBotAccountIDs 平台在线机器人账号，用于过滤自身消息
 	OnlineBotAccountIDs func(platform string) map[string]struct{}
 	// MentionDetector 提及检测
@@ -409,6 +411,15 @@ func (r *Runtime) RuntimeRunning() bool {
 
 // IsGroupSession 是否群聊会话
 func (r *Runtime) IsGroupSession() bool { return r.opts.IsGroupSession }
+
+// BuiltinToolBlocked 判断当前会话的内置工具是否被插件禁用
+func (r *Runtime) BuiltinToolBlocked(name string) bool {
+	if r == nil || r.opts.BlockedBuiltinTools == nil {
+		return false
+	}
+	_, blocked := r.opts.BlockedBuiltinTools()[name]
+	return blocked
+}
 
 // Engine 返回推理引擎
 func (r *Runtime) Engine() *ReasoningEngine { return r.engine }

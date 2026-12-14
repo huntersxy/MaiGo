@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -16,8 +15,7 @@ import (
 )
 
 // restoreProactiveContextMessages 主动回合回填真实用户消息
-// 对齐 Python src/maisaka/runtime.py:375-446：优先按会话编号取最近消息，无结果时按群号/用户号回退，
-// 过滤清理标记之前的消息与命令消息后转换成本轮可回复的引用目标
+// 只按当前会话编号取历史；迁移后的消息归属以消息库为准，不能跨账号回退查询
 func (a *Agent) restoreProactiveContextMessages(ctx context.Context, kind string, targetID int64, sessionID string, limit int) ([]maisaka.ContextMessage, error) {
 	if a == nil || a.memory == nil || limit <= 0 {
 		return nil, nil
@@ -25,14 +23,6 @@ func (a *Agent) restoreProactiveContextMessages(ctx context.Context, kind string
 	logs, err := a.memory.ListRecentMessagesBySessionID(ctx, sessionID, limit, 0)
 	if err != nil {
 		return nil, err
-	}
-	if len(logs) == 0 {
-		// 回退查询不排除命令消息，清理边界交给后续 select 阶段按真实标记判定
-		// 对齐 Python src/maisaka/runtime.py:404-421 的 find_messages（未传 filter_command）
-		logs, err = a.listRecentMessagesByScope(ctx, kind, targetID, limit)
-		if err != nil {
-			return nil, err
-		}
 	}
 	logs = maisakactx.SelectMessagesAfterLatestClearMarker(logs, messageLogIsClearMarker, messageLogIsCommand)
 	// 对齐 Python runtime.py:396 的 filter_bot=True：按 (platform, account) 对排除所有机器人账号
@@ -71,25 +61,6 @@ func (a *Agent) restoreProactiveContextMessages(ctx context.Context, kind string
 		}
 	}
 	return out, nil
-}
-
-// listRecentMessagesByScope 按会话来源取最近消息，不排除命令消息
-// 对齐 Python find_messages 的 limit_mode="latest"：先按时间倒序取再反转为正序
-func (a *Agent) listRecentMessagesByScope(ctx context.Context, kind string, targetID int64, limit int) ([]memory.MessageLog, error) {
-	db := a.memory.GetDB()
-	if db == nil {
-		return nil, nil
-	}
-	var items []memory.MessageLog
-	err := db.WithContext(ctx).
-		Where("conversation_kind=? AND target_id=?", kind, targetID).
-		Where(memory.NoticeExternalMessageIDPredicate("external_message_id")).
-		Order("timestamp DESC, id DESC").Limit(limit).Find(&items).Error
-	if err != nil {
-		return nil, err
-	}
-	slices.Reverse(items)
-	return items, nil
 }
 
 // appendMediaImageBlocks 把消息携带的图片以 deferred 占位补进模型消息
@@ -169,6 +140,9 @@ func (a *Agent) resolveBotAccount(ctx context.Context, platform, preferredAccoun
 		if account := strings.TrimSpace(pair[1]); account != "" {
 			accounts[account] = struct{}{}
 		}
+	}
+	if len(accounts) == 0 {
+		accounts = a.onlineBotAccountIDs(platform)
 	}
 	if len(accounts) == 1 {
 		for account := range accounts {

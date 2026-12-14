@@ -34,6 +34,7 @@ func init() {
 		NewUsageRecordingEmbeddingClient:  newUsageRecordingEmbeddingClient,
 		WrapUsageRecordingModel:           newUsageRecordingModel,
 		NormalizeTextToolCalls:            NormalizeTextToolResponse,
+		DiscoveredToolInfos:               DiscoveredToolInfosFromContext,
 	})
 }
 

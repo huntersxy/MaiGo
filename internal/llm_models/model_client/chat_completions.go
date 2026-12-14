@@ -172,7 +172,7 @@ func (c *chatCompletionsClient) Generate(ctx context.Context, input []*schema.Ag
 	if err != nil {
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, finalPayload, false, err)
 	}
-	message, err = normalizeTextToolCalls(message, options.Tools, ChatToolChoiceValue(options), textToolCallOccupiedIDs(items))
+	message, err = normalizeTextToolCalls(message, discoveredToolInfos(items, options.Tools), ChatToolChoiceValue(options), textToolCallOccupiedIDs(items))
 	if err != nil {
 		err = &ParseError{Message: err.Error(), Err: err}
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, finalPayload, false, err)
@@ -236,7 +236,7 @@ func (c *chatCompletionsClient) Stream(ctx context.Context, input []*schema.Agen
 	go func() {
 		defer cancel()
 		defer resp.Body.Close()
-		pumpChatCompletionsStream(ctx, streamCtx, resp.Body, writer, newChatCompletionsStreamBuilder(c, options.MaxTokens, options.Tools, ChatToolChoiceValue(options), textToolCallOccupiedIDs(items), providerRequestID(resp.Header)), resp.ProtoMajor >= 2)
+		pumpChatCompletionsStream(ctx, streamCtx, resp.Body, writer, newChatCompletionsStreamBuilder(c, options.MaxTokens, discoveredToolInfos(items, options.Tools), ChatToolChoiceValue(options), textToolCallOccupiedIDs(items), providerRequestID(resp.Header)), resp.ProtoMajor >= 2)
 	}()
 	stream := wrapAgenticStreamSnapshot(reader, func(streamErr error) error {
 		return c.snapshotFailure(ctx, recorder, started, input, options, finalPayload, true, streamErr)

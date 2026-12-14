@@ -4,14 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/bytedance/sonic"
 )
+
+const maxPlannerSeenKeys = 4096
 
 // PlannerSnapshot 对齐 ACPPlannerSnapshot；调用方传入深拷贝内容
 type PlannerSnapshot struct {
@@ -185,12 +190,11 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 
 	// 工具决策由外部 Planner 通过 MCP 提交
 	decisions := NewPlannerDecisions(snapshot.Tools)
-	toolServer := NewToolMCPServer([]ToolProvider{decisions})
+	toolServer := NewToolMCPServerWithPort([]ToolProvider{decisions}, cfg.MCPPort)
 	if err := toolServer.Start(); err != nil {
 		return nil, err
 	}
 	defer func() { _ = toolServer.Close(context.Background()) }()
-	mount := toolServer.Mount()
 	port := toolServer.Port()
 
 	bridge := NewBridge()
@@ -199,35 +203,23 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 	if err != nil {
 		return nil, err
 	}
-	sessionCaps, _ := capabilities["sessionCapabilities"].(map[string]any)
-	if _, ok := sessionCaps["resume"]; !ok {
-		return nil, fmt.Errorf("外接 Planner 需要 session/resume 能力以恢复持久会话")
-	}
-	session, err := bridge.OpenSession(ctx, remoteCWD, mount, state.SessionID, cfg.ACPTimeoutSec)
+	mount, err := buildMCPServerMount(capabilities, toolServer.Mount(), cfg)
 	if err != nil {
 		return nil, err
 	}
-	externalSession := state.SessionID
-	if externalSession == "" {
-		externalSession, _ = session["sessionId"].(string)
-		if strings.TrimSpace(externalSession) == "" {
-			return nil, fmt.Errorf("ACP session/new 未返回 sessionId")
-		}
-		state.SessionID = externalSession
-		state.Identity = identity
-		if err := p.saveState(chatID, state); err != nil {
-			return nil, err
-		}
-	}
-	if cfg.ACPModel != "" {
-		if err := selectSessionModel(ctx, bridge, cfg, session, externalSession); err != nil {
-			return nil, err
-		}
+	resumeMethod, canLoad := resolveResumeMethod(capabilities)
+	if resumeMethod == "" {
+		return nil, fmt.Errorf("外接 Planner 需要 session/resume 或 session/load 能力以恢复持久会话")
 	}
 
+	var replaying atomic.Bool
 	var text, thoughts []string
+	var externalSession string
 	bridge.SetUpdateHandler(func(_ context.Context, params map[string]any) {
-		if stringValue(params["sessionId"]) != externalSession {
+		if replaying.Load() || isReplayParams(params) {
+			return
+		}
+		if externalSession != "" && stringValue(params["sessionId"]) != externalSession {
 			return
 		}
 		update, _ := params["update"].(map[string]any)
@@ -245,6 +237,57 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 		}
 	})
 
+	var session map[string]any
+	openMethod := resumeMethod
+	if state.SessionID == "" {
+		openMethod = ""
+	}
+	if openMethod == "load" {
+		replaying.Store(true)
+		session, err = bridge.OpenSessionWithMethod(ctx, remoteCWD, mount, state.SessionID, "load", cfg.ACPTimeoutSec)
+		replaying.Store(false)
+	} else {
+		session, err = bridge.OpenSessionWithMethod(ctx, remoteCWD, mount, state.SessionID, openMethod, cfg.ACPTimeoutSec)
+		if err != nil && state.SessionID != "" && canLoad && openMethod != "load" {
+			var reqErr *RequestError
+			if errors.As(err, &reqErr) && reqErr.Code() == -32601 {
+				replaying.Store(true)
+				session, err = bridge.OpenSessionWithMethod(ctx, remoteCWD, mount, state.SessionID, "load", cfg.ACPTimeoutSec)
+				replaying.Store(false)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	externalSession = state.SessionID
+	if externalSession == "" {
+		externalSession, _ = session["sessionId"].(string)
+		if strings.TrimSpace(externalSession) == "" {
+			return nil, fmt.Errorf("ACP session/new 未返回 sessionId")
+		}
+		state.SessionID = externalSession
+		state.Identity = identity
+		if err := p.saveState(chatID, state); err != nil {
+			return nil, err
+		}
+	}
+	sessionCaps, _ := capabilities["sessionCapabilities"].(map[string]any)
+	if _, ok := sessionCaps["close"]; ok {
+		defer func() {
+			timeout := cfg.ACPTimeoutSec
+			if timeout > 2 {
+				timeout = 2
+			}
+			_, _ = bridge.Request(context.Background(), "session/close", map[string]any{"sessionId": externalSession}, timeout)
+		}()
+	}
+	if cfg.ACPModel != "" {
+		if err := selectSessionModel(ctx, bridge, cfg, session, externalSession); err != nil {
+			return nil, err
+		}
+	}
+
 	prompt, err := buildPlannerPrompt(delta, policy, policyKey, state, capabilities, p.opts.RenderPrompt)
 	if err != nil {
 		return nil, err
@@ -254,15 +297,36 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 		return nil, err
 	}
 	decisions.setActive(true)
-	raw, err := bridge.Request(ctx, "session/prompt", map[string]any{
-		"sessionId": externalSession,
-		"prompt":    prompt,
-	}, 0)
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	promptDone := make(chan promptResult, 1)
+	go func() {
+		raw, reqErr := bridge.Request(reqCtx, "session/prompt", map[string]any{
+			"sessionId": externalSession,
+			"prompt":    prompt,
+		}, 0)
+		promptDone <- promptResult{result: raw, err: reqErr}
+	}()
+
+	var raw any
+	select {
+	case rep := <-promptDone:
+		cancelReq()
+		raw, err = rep.result, rep.err
+	case <-ctx.Done():
+		_ = bridge.Notify(context.Background(), "session/cancel", map[string]any{"sessionId": externalSession})
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-promptDone:
+		case <-timer.C:
+		}
+		timer.Stop()
+		cancelReq()
+		decisions.setActive(false)
+		_ = p.saveState(chatID, state)
+		return nil, ctx.Err()
+	}
 	decisions.setActive(false)
 	if err != nil {
-		if ctx.Err() != nil {
-			_ = bridge.Notify(context.Background(), "session/cancel", map[string]any{"sessionId": externalSession})
-		}
 		return nil, err
 	}
 	result, _ := raw.(map[string]any)
@@ -270,7 +334,19 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 	if stopReason != "end_turn" {
 		return nil, fmt.Errorf("外接 Planner 未正常完成：%s", stopReason)
 	}
-	state.Seen = seen
+	respText := strings.Join(text, "")
+	respReasoning := strings.Join(thoughts, "")
+	calls := decisions.snapshotCalls()
+	if strings.TrimSpace(respText) != "" || len(calls) > 0 {
+		outKey := contentKey(map[string]any{
+			"role":       "assistant",
+			"content":    respText,
+			"reasoning":  respReasoning,
+			"tool_calls": calls,
+		}, "", false)
+		seen[outKey] = seen[outKey] + 1
+	}
+	state.Seen = boundPlannerSeen(seen, state.SeenOrder)
 	state.Policy = policyKey
 	state.System = systemKeys
 	state.Transient = transientCounts(snapshot.ContextItems, snapshot.HistoryItemIDs)
@@ -282,17 +358,10 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 	if model == "" {
 		model = string(cfg.Connection)
 	}
-	if _, ok := sessionCaps["close"]; ok {
-		timeout := cfg.ACPTimeoutSec
-		if timeout > 2 {
-			timeout = 2
-		}
-		_, _ = bridge.Request(context.Background(), "session/close", map[string]any{"sessionId": externalSession}, timeout)
-	}
 	return &PlannerResult{
-		Response:   strings.Join(text, ""),
-		Reasoning:  strings.Join(thoughts, ""),
-		ToolCalls:  decisions.snapshotCalls(),
+		Response:   respText,
+		Reasoning:  respReasoning,
+		ToolCalls:  calls,
 		ModelName:  "acp:" + model,
 		StopReason: stopReason,
 	}, nil
@@ -339,12 +408,38 @@ func (p *PlannerBridge) chatLock(chatID string) *sync.Mutex {
 type plannerStateFile struct {
 	ChatID    string         `json:"chat_id"`
 	Seen      map[string]int `json:"seen"`
+	SeenOrder []string       `json:"seen_order,omitempty"`
 	Policy    string         `json:"policy"`
 	Pending   bool           `json:"pending"`
 	System    []string       `json:"system"`
 	Transient map[string]int `json:"transient,omitempty"`
 	SessionID string         `json:"session_id"`
 	Identity  map[string]any `json:"identity,omitempty"`
+}
+
+func boundPlannerSeen(seen map[string]int, order []string) map[string]int {
+	if len(seen) <= maxPlannerSeenKeys {
+		return seen
+	}
+	keep := make(map[string]int, maxPlannerSeenKeys)
+	start := len(order) - maxPlannerSeenKeys
+	if start < 0 {
+		start = 0
+	}
+	for _, k := range order[start:] {
+		if v, ok := seen[k]; ok {
+			keep[k] = v
+		}
+	}
+	for k, v := range seen {
+		if len(keep) >= maxPlannerSeenKeys {
+			break
+		}
+		if _, ok := keep[k]; !ok {
+			keep[k] = v
+		}
+	}
+	return keep
 }
 
 func (p *PlannerBridge) statePath(chatID string) string {
@@ -596,10 +691,17 @@ func selectSessionModel(ctx context.Context, bridge *Bridge, cfg Config, session
 	options, _ := session["configOptions"].([]any)
 	for _, raw := range options {
 		option, _ := raw.(map[string]any)
-		if option["id"] == "model" {
+		if option == nil {
+			continue
+		}
+		if stringValue(option["category"]) == "model" || stringValue(option["id"]) == "model" {
+			modelID := strings.TrimSpace(stringValue(option["id"]))
+			if modelID == "" {
+				continue
+			}
 			_, err := bridge.Request(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sessionID,
-				"configId":  "model",
+				"configId":  modelID,
 				"value":     cfg.ACPModel,
 			}, cfg.ACPTimeoutSec)
 			return err

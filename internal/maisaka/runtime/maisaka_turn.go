@@ -255,6 +255,7 @@ func (a *Agent) executeMaisakaTurn(ctx context.Context, kind string, targetID in
 		loop.JudgeClient = &maisakaChatClient{model: generation.fastModel, modelName: generation.fastModelName}
 	}
 	loop.MaxContextSize = runtime.MaxContextSize()
+	loop.StripAssistantMessages = a.stripAssistantMessages()
 	// 对齐 Python _resolve_enable_visual_message("planner")：按 planner 任务的模型视觉能力决定
 	loop.EnableVisualMessage = a.plannerVisualEnabled()
 	loop.MeasureSections = a.measurePlannerSections
@@ -1017,6 +1018,7 @@ func (a *Agent) newFocusGroupRuntime(scopeID string) *focus.GroupRuntime {
 			loop.UseTokenLimit = request.UseTokenLimit
 			loop.MaxContextTokens = request.MaxContextTokens
 			loop.FocusMode = true
+			loop.StripAssistantMessages = a.stripAssistantMessages()
 			loop.EnableVisualMessage = a.plannerVisualEnabled()
 			loop.MeasureSections = a.measurePlannerSections
 			loop.AttentionDriftBlock = a.buildAttentionDriftBlock(true)
