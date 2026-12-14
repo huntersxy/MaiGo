@@ -1,6 +1,6 @@
 # 插件语音与联网协议
 
-插件可以在现有 SDK 的 `@LLMProvider` 上声明 ASR、TTS 和联网操作。插件负责对接上游协议，MaiBot 负责模型分工、语音附件、试听、搜索结果存储和正文预览。基础注册方式见 [SDK 开发指南](https://github.com/Mai-with-u/maibot-plugin-sdk/blob/main/docs/guide.md)。
+插件可以在现有 SDK 的 `@LLMProvider` 上声明 ASR、TTS 和联网操作。插件负责对接上游协议，MaiGo 宿主负责模型分工、语音附件、试听、搜索结果存储和正文预览。基础注册方式见 [SDK 开发指南](https://github.com/Mai-with-u/maibot-plugin-sdk/blob/main/docs/guide.md)。
 
 ## 注册
 
@@ -38,7 +38,7 @@ async def handle_media(self, operation, request):
 | `web_search` | `query`、`max_results` | `{"results": [{"url": "https://example.org/", "title": "标题", "snippet": "摘要"}]}` |
 | `web_fetch` | `url` | `{"url": "https://example.org/", "title": "标题", "content": "网页正文"}` |
 
-音频使用标准 Base64 编码的完整文件，`media_type` 可选 `audio/wav`、`audio/mpeg`、`audio/ogg`、`audio/flac`、`audio/mp4` 或 `audio/webm`。音频编码后连同 RPC 信封须在 32 MiB 帧限制内。搜索结果可附带字符串 `summary` 和 `published_at`。网页链接使用 HTTP(S)。
+音频使用标准 Base64 编码的完整文件，`media_type` 可选 `audio/wav`、`audio/mpeg`、`audio/ogg`、`audio/flac`、`audio/mp4` 或 `audio/webm`。Python Bridge 的单帧上限是 32 MiB，计算时包括 Base64 编码和信封。Go 原生插件的分帧规则见[插件运行时](plugin-runtime-agents.md)。搜索结果可附带字符串 `summary` 和 `published_at`。网页链接使用 HTTP(S)。
 
 ## 在 WebUI 中使用
 

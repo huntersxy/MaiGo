@@ -13,9 +13,9 @@ MaiBot 拥有丰富的功能模块，支持 QQ 群聊/私聊智能对话、多�
 
 ## 模块文档
 
-以下两份文档分别作为 MaiGo 与 MaiBot 上游差异最大的两个模块的唯一专属介绍文档（基于当前 Go 原生架构编写）：
+- [文档导航](docs/README.md) 汇总移植差异、开发接口、部署及排障说明。
 
-- [插件系统（PLUGINS.md）](./PLUGINS.md)：进程内原生插件、`go_native`（`MaiGo/plugins/sdk`）与独立 gRPC `python_bridge` 双模式、`Host` 生命周期与 105 项宿主能力。
+- [插件系统（PLUGINS.md）](./PLUGINS.md)：进程内原生插件、`go_native`（`MaiGo/plugins/sdk`）与独立 `python_bridge` 双模式、`Host` 生命周期与 宿主能力。
 - [适配器与 Platform I/O 系统（ADAPTERS.md）](./ADAPTERS.md)：`Platform I/O` 路由与策略中枢、独立 Go OneBot 插件及三类进程内适配器（QQ 官方、Telegram、微信 ClawBot）、`maim_bridge` 与入/出站全链路。
 
 
@@ -54,7 +54,7 @@ MAIBOT_WEB_PORT=8080 docker compose up -d
 
 ### 非 Docker
 
-从源码构建的 Linux 环境需 cgo 与 `libwebp`。装好 `maibot-dashboard==1.10.9` 后把 `MAIBOT_DASHBOARD_DIR` 指向其 `dist`。
+从源码构建的 Linux 环境需 cgo 与 `libwebp`。按 [RequiredWebUIVersion](internal/common/version/version.go) 安装对应版本的 `maibot-dashboard` 后把 `MAIBOT_DASHBOARD_DIR` 指向其 `dist`。
 发行包和 Docker 镜像使用内置 SQLite amalgamation。源码构建可用 `CGO_ENABLED=1` 和
 `-tags "sqlite_fts5 sqlite_stat4 sqlite_math_functions sqlite_dbstat"` 选用同一后端。
 无 C 工具链的开发和交叉构建可继续使用 Go 后端，启动日志会记录实际驱动。
@@ -63,7 +63,7 @@ Python 插件由独立 `python_bridge` 运行：默认 `MAIGO_GRPC_BRIDGE_MODE=m
 
 systemd 宿主部署（静态二进制 + 自动部署）见 [docs/host-deploy.md](docs/host-deploy.md)：
 CI 在 push `main` 时构建并创建 `rolling-<短提交>` Release，再经受限密钥通知服务器；
-服务器从镜像加速源拉包、校验、切换，失败自动回滚。手动执行 `update.sh` 会取最新的滚动构建。
+服务器下载并切换版本，健康检查失败时尝试回滚。手动执行 `update.sh` 会取最新的滚动构建。
 
 ## 适配器生命周期
 
@@ -84,7 +84,7 @@ Platform IO 中的插件网关驱动负责路由与投递，插件宿主管理�
 1. **Fork** 本仓库。
 2. **创建分支**：`git checkout -b feature/your-feature`。
 3. **提交代码**：遵循代码规范，保持代码清晰。
-4. **编写测试**：确保新功能通过单元测试。
+4. **验证改动**。遵守[仓库规则](AGENTS.md)，记录构建结果、实际操作和观察到的行为。
 5. **提交 PR**：在 `main` 分支上发起 Pull Request，描述所做更改。
 6. **代码审查**：项目维护者将进行审查，可能会提出修改建议。
 

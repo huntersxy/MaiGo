@@ -2,7 +2,7 @@
 
 > 本文是 MaiGo 插件模块的权威介绍，内容与当前 `main` 的实现保持一致。
 >
-> 插件运行时由 `internal/plugin_runtime` 独立维护：宿主只负责发现、安装、注册、配置、授权、调度与生命周期；插件执行分为**进程内原生实现**、**`go_native` 子进程**与**独立 `python_bridge`（gRPC）**三种形态。WebUI 继续复用 MaiBot 原版 Dashboard，HTTP/WebSocket 契约由 `internal/webui/routers/plugin/` 实现。
+> 插件运行时由 `internal/plugin_runtime` 独立维护：宿主只负责发现、安装、注册、配置、授权、调度与生命周期；插件执行分为**进程内原生实现**、**`go_native` 子进程**与**独立 `python_bridge`**三种形态。WebUI 继续复用 MaiBot 原版 Dashboard，HTTP/WebSocket 契约由 `internal/webui/routers/plugin/` 实现。
 
 ---
 
@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | 进程内原生 | 随主程序编译 | 直接 Go 调用 | `plugins/built_in/`、`internal/platform_io/drivers/` |
 | `go_native` | `bin/<GOOS>-<GOARCH>/plugin(.exe)` 子进程 | `stdin`/`stdout` 行分隔 JSON-RPC（单帧 16 MiB，支持分帧） | `plugins/sdk` + `internal/plugin_runtime/host/go_plugins.go` |
-| `python_bridge` | 独立 Python 进程或容器 | gRPC 双向流，JSON 负载保真大整数 | `python_bridge/maigo_bridge/` |
+| `python_bridge` | 独立 Python 进程或容器 | 长度前缀 JSON 双向帧，见 [Bridge 协议](docs/plugin-runtime-agents.md) | `python_bridge/maigo_bridge/` |
 
 - **进程内原生**：
   - `builtin.chinese-typo`（`plugins/built_in/chinese_typo/`）：注册 `maisaka.reply.after_split` 与 `maisaka.replyer.before_request` Hook。
@@ -46,7 +46,7 @@ python_bridge/
 internal/plugin_runtime/
 ├── host/                    # Host、注册表、能力授权、组件与网关
 ├── grpcbridge/              # Python Bridge 服务端、帧协议、会话与托管进程
-├── capabilities/            # 105 项宿主能力与上传额度
+├── capabilities/            # 宿主能力与上传额度
 ├── hooks/                   # Hook 规格与分发
 ├── hostports/               # 主程序端口桥接
 ├── artifact/                # go_native 产物校验与进程托管
@@ -125,7 +125,7 @@ internal/plugin_runtime/
 | `REPLY_EXTENSION` | `plugin.invoke_reply_extension` |
 
 - 权限：`CapabilityAuthorization` 只允许 Manifest 声明过的能力；`cap.call` 还要求插件处于激活期。
-- 105 项能力全表与端口接线见 [docs/plugin-capabilities.md](docs/plugin-capabilities.md)。
+- 能力分组与端口接线见 [docs/plugin-capabilities.md](docs/plugin-capabilities.md)。
 - WebUI 路由在 `internal/webui/routers/plugin/`，覆盖市场、ZIP 安装、启停、重载、配置表单、组件、命令、卡片、声明式页面与用量。
 - 声明式页面使用 `webui.json`；配置表单支持 `x-widget: target`（[docs/plugin-target-selector.md](docs/plugin-target-selector.md)）。
 - 桌宠按钮通过 `DesktopPetButton` 贡献（[docs/desktop-pet.md](docs/desktop-pet.md)）。
@@ -190,16 +190,9 @@ func main() {
 
 按 `maibot-plugin-sdk` 契约编写 `_manifest.json` 与 `plugin.py`，放入实例 `plugins/` 或通过 WebUI 安装。`python_bridge` 会解析依赖、安装缺失包、注册组件并转发调用。
 
-### 8.3 验证命令
+### 8.3 验收
 
-```sh
-cd python_bridge && uv run pytest
-
-go build ./...
-go vet ./...
-go test ./internal/plugin_runtime/... ./plugins/sdk/... ./internal/plugin_market/... ./internal/host/... ./internal/bootstrap/... ./internal/webui/routers/plugin/...
-go test ./test -run "TestPythonBridge|TestNativeGoPluginWebUILifecycle|TestHTMLRenderPluginCapability|TestNativeChineseTypo|TestNativeGoPluginGatewayCallbacks"
-```
+在仓库根目录执行 `go build ./...` 和 `go vet ./...` 检查编译与静态问题。使用官方 Dashboard 和实际插件完成[安装、升级与运行验收](docs/plugin-runtime-agents.md)，记录实际加载的版本和依赖。
 
 ---
 
@@ -208,7 +201,7 @@ go test ./test -run "TestPythonBridge|TestNativeGoPluginWebUILifecycle|TestHTMLR
 | 文档 | 内容 |
 | --- | --- |
 | [docs/plugin-runtime-agents.md](docs/plugin-runtime-agents.md) | 插件模块的维护约束与验收口径 |
-| [docs/plugin-capabilities.md](docs/plugin-capabilities.md) | 105 项宿主能力与端口接线 |
+| [docs/plugin-capabilities.md](docs/plugin-capabilities.md) | 宿主能力与端口接线 |
 | [docs/plugin-provider-formats.md](docs/plugin-provider-formats.md) | LLM Provider 语音与联网格式 |
 | [docs/plugin-target-selector.md](docs/plugin-target-selector.md) | 配置表单目标选择器 |
 | [docs/desktop-pet.md](docs/desktop-pet.md) | 桌宠按钮与插件控制 |

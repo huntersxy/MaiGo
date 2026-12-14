@@ -147,14 +147,14 @@ flowchart TB
 
 ### 4.5 能力对齐现状与类型边界
 
-根据 [原生适配器对齐记录](docs/adapter-parity.md)、[原生适配器上游对齐核查](docs/native-adapter-upstream-audit.md) 与源码核查：
+各平台的验收范围见[适配器边界与实机验收](docs/adapter-parity.md)。
 
-| 适配器 | 对齐基线 | 已实现覆盖 | 已知差异 / 待补事项 |
+| 适配器 | 清单 | 功能范围 | 验收重点 |
 | --- | --- | --- | --- |
-| **QQ 官方** | Python `0.4.7`（源码清单标注 `0.5.0`） | 长 ID、@与正文顺序、表情/引用图片/语音/文件入站、手工 ID 绑定与 WebUI、分段出站及上传、`REFIDX`、被动窗口与序号、群名/头像查询、三条指纹身份匹配、禁言/撤回/踢人 | 上游 `edf42446` 中 `0.5.0` 的 UnionID 自动绑定与配置升级链路尚未完整迁移；需真实账号验证网关与管理权限 |
-| **Telegram** | Python `0.1.17` | 长 ID、论坛话题、表态收发、UTF-16 `@`、图片/贴纸/语音收发、转发与相册、显式引用、头像 API、打字 Hook、`rlottie` TGS 入站、APNG/WebP 转 GIF 出站 | 需真实账号验证媒体与工具表现；自定义编译需启用 `-tags=rlottie` |
-| **微信 ClawBot** | Python `0.2.0` | 扫码流程、16 槽多账号操作及空二维码类型、iLink 图片加解密与分段发送、出入站用户过滤、持久化去重与游标提交 | 需真机扫码、媒体收发和掉线恢复线上验收 |
-| **SnowLuma (OneBot)** | `2.8.0` 配置契约 | 正向 WS 双向收发、自动探测对端实现（NapCat/Lagrange/LLOneBot）、CQ 码/媒体转换（`AdapterMediaHTTPClient` 本地/私网直连绕过代理 + 256 KiB 分块流式 `ReadMediaStream`，取消公网与 64 MiB 硬限）、`ParseSettings` / `schema.go` 严格类型/枚举/范围校验（Host/WebUI 报错阻断）、合并转发递归环检测（`visitedIDs`/`visitedPtrs`，取消 5 层截断）、`filters.go` Python 正则占有量词与内联标志转译、全量 `adapter.napcat.*` / `snowluma.*` / `onebot.*` LocalAPI、`identity_only` 租约 | `docs/adapter-parity.md` 暂未单列该条目；已在 `snowluma/` 与 `platform_io/` 完成上游 `bc3e98d` 四项行为差异对齐（详见 [docs/native-adapter-upstream-audit.md](docs/native-adapter-upstream-audit.md)） |
+| **QQ 官方** | [版本](plugins/built_in/qq_official_adapter/_manifest.json) | 长 ID、@与正文顺序、表情/引用图片/语音/文件入站、手工 ID 绑定与 WebUI、分段出站及上传、`REFIDX`、被动窗口与序号、群名/头像查询、三条指纹身份匹配、禁言/撤回/踢人 | 核对 UnionID 自动绑定、配置迁移、网关与管理权限 |
+| **Telegram** | [版本](plugins/built_in/telegram_adapter/_manifest.json) | 长 ID、论坛话题、表态收发、UTF-16 `@`、图片/贴纸/语音收发、转发与相册、显式引用、头像 API、打字 Hook、`rlottie` TGS 入站、APNG/WebP 转 GIF 出站 | 需真实账号验证媒体与工具表现；自定义编译需启用 `-tags=rlottie` |
+| **微信 ClawBot** | [版本](plugins/built_in/weixin_clawbot_adapter/_manifest.json) | 扫码流程、16 槽多账号操作及空二维码类型、iLink 图片加解密与分段发送、出入站用户过滤、持久化去重与游标提交 | 需真机扫码、媒体收发和掉线恢复线上验收 |
+| **SnowLuma (OneBot)** | [版本](plugins/snowluma_adapter/_manifest.json) | 正向 WS 双向收发、自动探测对端实现（NapCat/Lagrange/LLOneBot）、CQ 码/媒体转换（`AdapterMediaHTTPClient` 本地/私网直连绕过代理 + 256 KiB 分块流式 `ReadMediaStream`，取消公网与 64 MiB 硬限）、`ParseSettings` / `schema.go` 严格类型/枚举/范围校验（Host/WebUI 报错阻断）、合并转发递归环检测（`visitedIDs`/`visitedPtrs`，取消 5 层截断）、`filters.go` Python 正则占有量词与内联标志转译、全量 `adapter.napcat.*` / `snowluma.*` / `onebot.*` LocalAPI、`identity_only` 租约 | 需按实际对端核验权限、身份租约、媒体和嵌套转发 |
 
 ---
 
@@ -213,21 +213,7 @@ func (a *Adapter) Send(ctx context.Context, out platformio.OutboundMessageEnvelo
 ### 5.3 构建标签与局部验证命令
 
 - **Telegram TGS 动图渲染构建**：Linux / Docker 发布版使用 `CGO_ENABLED=1 go build -tags=rlottie ...` 静态链接 `rlottie`；未带 `rlottie` 标签构建时会走 `tgs_unavailable.go` 回退路径。
-- **局部单元测试与协议回放（均不拨号外网）**：
-```sh
-# 测试 Platform IO 核心路由、策略、去重、回执跟踪与流式媒体/环回代理绕过
-go test ./internal/platform_io
-
-# 测试各原生适配器协议编解码（含 SnowLuma 正则转译、严格配置、深层转发与 >64 MiB 环回媒体）与无拨号/无轮询生命周期
-go test ./plugins/snowluma_adapter/driver
-go test ./internal/platform_io/drivers/qq_official
-go test ./internal/platform_io/drivers/telegram
-go test ./internal/platform_io/drivers/weixin_clawbot
-go test ./internal/platform_io/drivers/maim_bridge
-
-# 测试宿主与 WebUI 配置严格校验阻断链路
-go test ./internal/plugin_runtime/host ./internal/webui/routers/plugin
-```
+- 在仓库根目录执行 `go build ./internal/platform_io/... ./plugins/snowluma_adapter/driver ./internal/plugin_runtime/host ./internal/webui/routers/plugin` 检查编译。平台收发和管理权限需另行验收。
 
 ---
 
@@ -236,9 +222,8 @@ go test ./internal/plugin_runtime/host ./internal/webui/routers/plugin
 | 文档 | 定位与分工 |
 | --- | --- |
 | **本文（`ADAPTERS.md`）** | MaiGo 适配器与 Platform I/O 模块的**唯一专属介绍文档与总入口** |
-| [docs/adapter-parity.md](docs/adapter-parity.md) | 面向维护者的 Go/Python 类型边界与实机验收清单明细，建议保留（后续可补充 `snowluma` 条目） |
-| [docs/native-adapter-upstream-audit.md](docs/native-adapter-upstream-audit.md) | 原生适配器与上游行为差异核查及各轮对齐验证记录 |
+| [docs/adapter-parity.md](docs/adapter-parity.md) | 面向维护者的 Go/Python 类型边界与实机验收清单明细 |
 | [PLUGINS.md](./PLUGINS.md) | MaiGo 插件系统唯一专属介绍文档（覆盖 `MESSAGE_GATEWAY` 插件宿主生命周期） |
-| [docs/desktop-pet.md](docs/desktop-pet.md) | 独立桌面端/安卓端及 `internal / owner` 内部聊天通道说明，建议保留 |
-| [docs/plugin-target-selector.md](docs/plugin-target-selector.md) | QQ 官方适配器禁言/撤回/踢人配置项使用的 `x-widget: target` 规范，建议保留 |
+| [docs/desktop-pet.md](docs/desktop-pet.md) | 独立桌面端/安卓端及 `internal / owner` 内部聊天通道说明 |
+| [docs/plugin-target-selector.md](docs/plugin-target-selector.md) | QQ 官方适配器禁言/撤回/踢人配置项使用的 `x-widget: target` 规范 |
 | `plugins/built_in/*_adapter/README.md` | 上游 Python 原版单插件的用户向说明（`qq_official_adapter`、`telegram_adapter`、`weixin_clawbot_adapter`），保留作原始配置字段与协议背景参考（其 `CHANGELOG.md` 若无需逐提交对照可考虑归档） |
