@@ -54,7 +54,7 @@ func (s *GraphAdminService) renameNode(ctx context.Context, oldName string, newN
 	projectionJobs := []map[string]any{}
 	var operation map[string]any
 
-	txErr := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr := s.writeTransaction(func(s *GraphAdminService, tx *storage.Tx) error {
 		oldRow, err := queryRow(tx, "SELECT * FROM entities WHERE hash = ? OR LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1", oldHash, oldToken)
 		if err != nil {
 			return err
@@ -257,7 +257,7 @@ func (s *GraphAdminService) updateEdgeWeight(ctx context.Context, relationHash s
 		return map[string]any{"success": false, "error": "hash 或 subject/object 不能为空"}
 	}
 	result := map[string]any{}
-	txErr := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr := s.writeTransaction(func(s *GraphAdminService, tx *storage.Tx) error {
 		var row map[string]any
 		var err error
 		if hashToken != "" {

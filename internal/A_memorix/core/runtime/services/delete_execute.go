@@ -11,15 +11,25 @@ import (
 	"MaiGo/internal/A_memorix/core/storage"
 )
 
+func (s DeleteAdminService) writeTransaction(fn func(*DeleteAdminService, *storage.Tx) error) error {
+	return s.Meta().Transaction(true, func(tx *storage.Tx) error {
+		s.Base = s.Base.forTransaction(tx)
+		return fn(&s, tx)
+	})
+}
+
 // executeDeleteAction 对齐 _execute_delete_action（事务化执行删除计划）
 func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode string, selector map[string]any, reason string, requestedBy string, payload map[string]any) (map[string]any, error) {
-	expectedStates := payload["expected_relation_states"]
+	expectedStates, hasExpected := selector["expected_relation_states"]
+	if !hasExpected {
+		expectedStates = payload["expected_relation_states"]
+	}
 	operationID := ""
 	affectedSources := []string{}
 	deletedVectorCount := 0
 	staleRelationHashes := []string{}
 	planResult := map[string]any{}
-	txErr := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr := s.writeTransaction(func(s *DeleteAdminService, tx *storage.Tx) error {
 		plan := s.buildDeletePlan(mode, selector)
 		if !plan.Success {
 			planResult = map[string]any{"success": false, "error": plan.ErrorMessage}
@@ -31,7 +41,7 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 				planResult = map[string]any{"success": false, "error": "expected_relation_states 仅允许用于 relation 删除"}
 				return nil
 			}
-			eligible, stale, filterErr := s.filterRelationDeletionPreconditions(items, expectedStates)
+			eligible, stale, filterErr := s.filterRelationDeletionPreconditions(plan.TargetHashes["relations"], expectedStates)
 			if filterErr != nil {
 				return filterErr
 			}
@@ -52,6 +62,9 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 				plan.TargetHashes["relations"] = eligible
 				plan.VectorIDs["relations"] = eligible
 				plan.Counts["relations"] = len(eligible)
+			}
+			if len(items) != len(eligible) {
+				return fmt.Errorf("关系删除计划缺少完整快照")
 			}
 			if len(items) == 0 {
 				planResult = map[string]any{
@@ -232,7 +245,7 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 	if len(planResult) == 0 {
 		return map[string]any{"success": false, "error": "删除计划未生成"}, nil
 	}
-	if !pyTruthy(planResult["success"]) {
+	if !pyTruthy(planResult["success"]) || operationID == "" {
 		return planResult, nil
 	}
 	cleanup := map[string]any{}
@@ -254,23 +267,10 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 }
 
 // filterRelationDeletionPreconditions 对齐 _filter_relation_deletion_preconditions
-func (s *DeleteAdminService) filterRelationDeletionPreconditions(items []map[string]any, expectedStates any) ([]string, []string, error) {
-	if expectedStates == nil {
-		hashes := make([]string, 0, len(items))
-		for _, item := range items {
-			if hashValue := strings.TrimSpace(asString(item["item_hash"])); hashValue != "" {
-				hashes = append(hashes, hashValue)
-			}
-		}
-		return hashes, nil, nil
-	}
+func (s *DeleteAdminService) filterRelationDeletionPreconditions(hashes []string, expectedStates any) ([]string, []string, error) {
 	states, ok := expectedStates.(map[string]any)
 	if !ok {
 		return nil, nil, fmt.Errorf("expected_relation_states 必须是以关系 hash 为键的对象")
-	}
-	hashes := make([]string, 0, len(states))
-	for hashValue := range states {
-		hashes = append(hashes, hashValue)
 	}
 	eligible := []string{}
 	stale := []string{}
@@ -292,7 +292,7 @@ func (s *DeleteAdminService) filterRelationDeletionPreconditions(items []map[str
 		}
 		rows, err := s.Meta().Query("SELECT hash, lifecycle_revision, retention_strength, retention_anchor_at, inactive_since, inactive_reason, is_inactive, is_permanent, is_pinned, protected_until FROM relations WHERE hash IN ("+placeholders+")", params...)
 		if err != nil {
-			continue
+			return nil, nil, err
 		}
 		byHash := make(map[string]map[string]any, len(rows))
 		for _, row := range rows {
@@ -552,7 +552,7 @@ func (s *DeleteAdminService) purgeDeletedMemory(graceHours *float64, limit int) 
 	paragraphHashes := backedUp["paragraph"]
 	entityHashes := backedUp["entity"]
 	deletedRelationHashes := backedUp["relation"]
-	txErr := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr := s.writeTransaction(func(s *DeleteAdminService, tx *storage.Tx) error {
 		if len(paragraphHashes) > 0 {
 			if _, err := s.Meta().PhysicallyDeleteParagraphs(paragraphHashes); err != nil {
 				return err
