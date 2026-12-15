@@ -108,8 +108,34 @@ func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 		}
 	}
 	if isSQLite && db.Migrator().HasTable("llm_usage") {
-		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_llm_usage_norm_ts ON llm_usage(replace(substr(COALESCE(timestamp, ''), 1, 19), 'T', ' '))").Error; err != nil {
-			return fmt.Errorf("补齐 llm_usage 索引失败: %w", err)
+		for _, statement := range []string{
+			"CREATE INDEX IF NOT EXISTS ix_llm_usage_task ON llm_usage(task_name)",
+			"DROP INDEX IF EXISTS ix_llm_usage_task_name",
+			"CREATE INDEX IF NOT EXISTS idx_llm_usage_norm_ts ON llm_usage(replace(substr(COALESCE(timestamp, ''), 1, 19), 'T', ' '))",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("补齐 llm_usage 索引失败: %w", err)
+			}
+		}
+	}
+	if isSQLite && db.Migrator().HasTable("jargons") {
+		for _, statement := range []string{
+			"CREATE INDEX IF NOT EXISTS ix_jargons_created_timestamp ON jargons(created_timestamp)",
+			"DROP INDEX IF EXISTS idx_jargons_created",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("补齐 jargons 索引失败: %w", err)
+			}
+		}
+	}
+	if isSQLite && db.Migrator().HasTable("high_frequency_terms") {
+		for _, statement := range []string{
+			"CREATE INDEX IF NOT EXISTS ix_high_frequency_terms_updated_at ON high_frequency_terms(updated_at)",
+			"DROP INDEX IF EXISTS idx_high_frequency_terms_updated",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("补齐 high_frequency_terms 索引失败: %w", err)
+			}
 		}
 	}
 	return nil
