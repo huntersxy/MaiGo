@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"MaiGo/internal/A_memorix/core/utils"
@@ -20,6 +21,7 @@ type DeleteAdminOptions struct {
 	Base                   *Base
 	RelationVectorsEnabled bool
 	Cleanup                CleanupRunner
+	CleanupLock            *sync.Mutex
 	GraphRebuild           GraphRebuilder
 	ImportInvalidator      ImportManifestInvalidator
 }
@@ -29,16 +31,21 @@ type DeleteAdminService struct {
 	*Base
 	relationVectorsEnabled bool
 	cleanup                CleanupRunner
+	cleanupMu              *sync.Mutex
 	graphRebuild           GraphRebuilder
 	importInvalidator      ImportManifestInvalidator
 }
 
 // NewDeleteAdminService 构造删除管理服务
 func NewDeleteAdminService(options DeleteAdminOptions) *DeleteAdminService {
+	if options.CleanupLock == nil {
+		options.CleanupLock = new(sync.Mutex)
+	}
 	return &DeleteAdminService{
 		Base:                   options.Base,
 		relationVectorsEnabled: options.RelationVectorsEnabled,
 		cleanup:                options.Cleanup,
+		cleanupMu:              options.CleanupLock,
 		graphRebuild:           options.GraphRebuild,
 		importInvalidator:      options.ImportInvalidator,
 	}
@@ -49,6 +56,8 @@ func (s *DeleteAdminService) ProcessPendingStorageCleanupJobs(ctx context.Contex
 	if s.cleanup == nil {
 		return map[string]any{"completed": 0, "cancelled": 0, "failed": 0, "deleted_vectors": 0}, nil
 	}
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	return s.cleanup.ProcessPendingStorageCleanupJobs(ctx, operationID, limit)
 }
 

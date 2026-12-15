@@ -472,7 +472,7 @@ func (s *RelationWriteService) EnsureRelationVector(
 	hashValue, subject, predicate, object string,
 	maxErrorLen int,
 	typedID bool,
-	beforeVectorWrite func(),
+	beforeVectorWrite func() error,
 ) (RelationWriteResult, error) {
 	vectorID := strings.TrimSpace(hashValue)
 	if typedID {
@@ -527,7 +527,9 @@ func (s *RelationWriteService) EnsureRelationVector(
 
 	// 授权回调必须在所有 await 结束后、真正变更向量池前同步执行
 	if beforeVectorWrite != nil {
-		beforeVectorWrite()
+		if err := beforeVectorWrite(); err != nil {
+			return RelationWriteResult{}, err
+		}
 	}
 
 	if tombstoned {

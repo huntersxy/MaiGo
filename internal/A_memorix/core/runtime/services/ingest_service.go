@@ -72,7 +72,7 @@ type IngestDeps struct {
 	RelationVectorsEnabled         func() bool
 	UpsertRelationWithVector       func(ctx context.Context, subject, predicate, object string, confidence float64, sourceParagraph string, metadata map[string]any, writeVector bool) (string, error)
 	UpsertRelationsWithVectors     func(ctx context.Context, relations [][3]string, confidence float64, sourceParagraph string, metadata map[string]any, writeVector bool) ([]string, error)
-	EnsureRelationVector           func(ctx context.Context, hashValue, subject, predicate, object string, typedID bool, beforeVectorWrite func()) (vectorWritten bool, already bool, err error)
+	EnsureRelationVector           func(ctx context.Context, hashValue, subject, predicate, object string, typedID bool, beforeVectorWrite func() error) (vectorWritten bool, already bool, err error)
 	BuildRelationVectorText        func(subject, predicate, object string) string
 	PlanSourceRebuild              func(ctx context.Context, source string, generation any) (map[string]any, error)
 	GenerationSignature            func() any
@@ -673,6 +673,18 @@ func (s *IngestService) writeParagraphVectorOrEnqueue(ctx context.Context, parag
 	return map[string]any{"success": true, "vector_written": false, "queued": true, "warning": "vector_degraded_write", "detail": fmt.Sprintf("%s vector write failed: %s", ingestFirstNonEmpty(contextText, "paragraph"), errorText)}, nil
 }
 
+func vectorWriteGuard(payload map[string]any) func() error {
+	switch fn := payload["before_vector_write"].(type) {
+	case func() error:
+		return fn
+	case func():
+		if fn != nil {
+			return func() error { fn(); return nil }
+		}
+	}
+	return nil
+}
+
 // EnsureVectorForText 对齐 _ensure_vector_for_text
 func (s *IngestService) EnsureVectorForText(ctx context.Context, params map[string]any) (bool, error) {
 	var targetStore *storage.VectorStore
@@ -692,25 +704,18 @@ func (s *IngestService) EnsureVectorForText(ctx context.Context, params map[stri
 	if targetStore.Contains(token) {
 		return true, nil
 	}
-	var before func()
-	switch raw := params["before_vector_write"].(type) {
-	case func():
-		before = raw
-	case func() error:
-		before = func() { _ = raw() }
-	}
-	runBefore := func() {
-		if before != nil {
-			before()
-		}
-	}
+	before := vectorWriteGuard(params)
 	tombstoned, err := targetStore.IsTombstoned(token)
 	if err != nil {
 		s.LoggerWarn("检查待恢复向量状态失败: %v", err)
 		return false, nil
 	}
 	if tombstoned {
-		runBefore()
+		if before != nil {
+			if err := before(); err != nil {
+				return false, err
+			}
+		}
 		restored, restoreErr := targetStore.Restore([]string{token})
 		if restoreErr != nil || restored != 1 || !targetStore.Contains(token) {
 			if restoreErr != nil {
@@ -732,7 +737,11 @@ func (s *IngestService) EnsureVectorForText(ctx context.Context, params map[stri
 		}
 		return false, nil
 	}
-	runBefore()
+	if before != nil {
+		if err := before(); err != nil {
+			return false, err
+		}
+	}
 	if _, err := targetStore.Add(vectors, []string{token}); err != nil {
 		s.LoggerWarn("重建向量失败: %v", err)
 		return false, nil
@@ -754,10 +763,7 @@ func (s *IngestService) EnsureRelationVector(ctx context.Context, payload map[st
 	predicate := strings.TrimSpace(asString(payload["predicate"]))
 	object := strings.TrimSpace(asString(payload["object"]))
 	typedID := s.deps.DualVectorPoolsEnabled != nil && s.deps.DualVectorPoolsEnabled(ctx)
-	var before func()
-	if raw, ok := payload["before_vector_write"].(func()); ok {
-		before = raw
-	}
+	before := vectorWriteGuard(payload)
 	if s.deps.EnsureRelationVector != nil {
 		written, already, err := s.deps.EnsureRelationVector(ctx, hashValue, subject, predicate, object, typedID, before)
 		return written || already, err
@@ -777,7 +783,7 @@ func (s *IngestService) EnsureRelationVector(ctx context.Context, payload map[st
 func (s *IngestService) EnsureParagraphVector(ctx context.Context, payload map[string]any) (bool, error) {
 	vectorStore := s.paragraphStore()
 	return s.EnsureVectorForText(ctx, map[string]any{
-		"item_hash": asString(payload["hash"]), "text": asString(payload["content"]), "vector_store": vectorStore,
+		"item_hash": asString(payload["hash"]), "text": asString(payload["content"]), "vector_store": vectorStore, "before_vector_write": payload["before_vector_write"],
 	})
 }
 
@@ -794,9 +800,9 @@ func (s *IngestService) EnsureEntityVector(ctx context.Context, payload map[stri
 		if s.deps.GraphVectorStore != nil {
 			vectorStore = s.deps.GraphVectorStore()
 		}
-		return s.EnsureVectorForText(ctx, map[string]any{"item_hash": itemHash, "text": name, "vector_store": vectorStore})
+		return s.EnsureVectorForText(ctx, map[string]any{"item_hash": itemHash, "text": name, "vector_store": vectorStore, "before_vector_write": payload["before_vector_write"]})
 	}
-	return s.EnsureVectorForText(ctx, map[string]any{"item_hash": hashValue, "text": name, "vector_store": s.deps.VectorStore()})
+	return s.EnsureVectorForText(ctx, map[string]any{"item_hash": hashValue, "text": name, "vector_store": s.deps.VectorStore(), "before_vector_write": payload["before_vector_write"]})
 }
 
 // ensureEntityVectorsBatch 批量补齐实体向量，合并墓碑恢复与批量 embedding 编码

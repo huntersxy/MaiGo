@@ -39,8 +39,8 @@ func (a *relationWriteAdapter) UpsertRelationWithVector(ctx context.Context, sub
 }
 
 // EnsureRelationVector 补齐单条关系向量并转换为内核结果类型
-func (a *relationWriteAdapter) EnsureRelationVector(ctx context.Context, hashValue, subject, predicate, object string, typedID bool) (memruntime.RelationWriteResult, error) {
-	result, err := a.inner.EnsureRelationVector(ctx, hashValue, subject, predicate, object, memruntime.RelationWriteServiceErrorMaxLen, typedID, nil)
+func (a *relationWriteAdapter) EnsureRelationVector(ctx context.Context, hashValue, subject, predicate, object string, typedID bool, beforeVectorWrite func() error) (memruntime.RelationWriteResult, error) {
+	result, err := a.inner.EnsureRelationVector(ctx, hashValue, subject, predicate, object, memruntime.RelationWriteServiceErrorMaxLen, typedID, beforeVectorWrite)
 	if err != nil {
 		return memruntime.RelationWriteResult{}, err
 	}

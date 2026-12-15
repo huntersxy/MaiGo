@@ -570,7 +570,7 @@ func (s *GraphAdminService) rebuildGraphFromMetadata() (map[string]any, error) {
 		nameSet[name] = struct{}{}
 		nodes = append(nodes, name)
 	}
-	edges := make([]any, 0, len(relationRows))
+	edges := make([]storage.Edge, 0, len(relationRows))
 	hashes := make([]string, 0, len(relationRows))
 	for _, row := range relationRows {
 		subject := strings.TrimSpace(rowString(row, "subject"))
@@ -585,7 +585,7 @@ func (s *GraphAdminService) rebuildGraphFromMetadata() (map[string]any, error) {
 			nameSet[name] = struct{}{}
 			nodes = append(nodes, name)
 		}
-		edges = append(edges, map[string]any{"source": subject, "target": object})
+		edges = append(edges, storage.Edge{Source: subject, Target: object})
 		hashes = append(hashes, rowString(row, "hash"))
 	}
 	graphStore.Clear()
@@ -593,12 +593,7 @@ func (s *GraphAdminService) rebuildGraphFromMetadata() (map[string]any, error) {
 		graphStore.AddNodes(nodes, nil)
 	}
 	if len(edges) > 0 {
-		edgeList := make([]storage.Edge, 0, len(edges))
-		for _, edgeValue := range edges {
-			edge := edgeValue.(map[string]any)
-			edgeList = append(edgeList, storage.Edge{Source: asString(edge["source"]), Target: asString(edge["target"])})
-		}
-		if _, err := graphStore.AddEdges(edgeList, nil, hashes); err != nil {
+		if _, err := graphStore.AddEdges(edges, nil, hashes); err != nil {
 			return nil, err
 		}
 	}

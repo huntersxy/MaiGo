@@ -207,6 +207,8 @@ func (r *Runtime) deleteAdminOptions() services.DeleteAdminOptions {
 		Base:                   r.base,
 		RelationVectorsEnabled: r.kernel.RelationVectorsEnabled(),
 		GraphRebuild:           kernelGraphRebuilder{runtime: r},
+		Cleanup:                storageCleanup{r},
+		CleanupLock:            r.kernel.StorageCleanupLock(),
 		ImportInvalidator:      importManifestInvalidator{runtime: r},
 	}
 }
@@ -371,7 +373,7 @@ func (w graphRelationVectorWriter) EnsureRelationVector(ctx context.Context, has
 	if service == nil {
 		return nil, errors.New("关系写入服务未初始化")
 	}
-	result, err := service.EnsureRelationVector(ctx, hashValue, subject, predicate, object, typedID)
+	result, err := service.EnsureRelationVector(ctx, hashValue, subject, predicate, object, typedID, nil)
 	if err != nil {
 		return nil, err
 	}

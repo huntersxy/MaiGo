@@ -20,6 +20,8 @@ func (s DeleteAdminService) writeTransaction(fn func(*DeleteAdminService, *stora
 
 // executeDeleteAction 对齐 _execute_delete_action（事务化执行删除计划）
 func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode string, selector map[string]any, reason string, requestedBy string, payload map[string]any) (map[string]any, error) {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	expectedStates, hasExpected := selector["expected_relation_states"]
 	if !hasExpected {
 		expectedStates = payload["expected_relation_states"]

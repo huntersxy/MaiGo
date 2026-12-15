@@ -42,6 +42,8 @@ func (s *DeleteAdminService) restoreDeleteAction(ctx context.Context, mode strin
 
 // restoreDeletedRelations 对齐 _restore_deleted_relations_serialized
 func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes []string, requestedBy string, reason string) map[string]any {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	tokensList := dedupeStrings(hashes)
 	if len(tokensList) == 0 {
 		return map[string]any{"success": false, "error": "未命中可恢复关系"}
@@ -193,7 +195,16 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 
 // restoreDeleteOperation 对齐 _restore_delete_operation_serialized
 func (s *DeleteAdminService) restoreDeleteOperation(ctx context.Context, operation map[string]any) map[string]any {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	operationID := rowString(operation, "operation_id")
+	operation, err := s.Meta().GetDeleteOperation(operationID)
+	if err != nil {
+		return map[string]any{"success": false, "error": err.Error()}
+	}
+	if operation == nil {
+		return map[string]any{"success": false, "error": "operation 不存在"}
+	}
 	status := rowString(operation, "status")
 	if status == "restore_pending" || status == "restored" {
 		cleanup := map[string]any{}
