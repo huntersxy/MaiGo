@@ -103,7 +103,7 @@ func (r *Registry) findEvidenceMessage(ctx context.Context, sessionID, messageID
 	}
 	hasExternal := db.Migrator().HasColumn("mai_messages", "external_message_id") &&
 		db.Migrator().HasColumn("mai_messages", "external_user_id")
-	columns := "platform, user_id, processed_plain_text, processed_plain_text, message_id, session_id"
+	columns := "platform, user_id, processed_plain_text, message_id, session_id"
 	if hasExternal {
 		columns += ", external_message_id, external_user_id"
 	}
@@ -111,7 +111,7 @@ func (r *Registry) findEvidenceMessage(ctx context.Context, sessionID, messageID
 		Where(memory.NoticeExternalMessageIDPredicate("external_message_id"))
 	if numericID > 0 {
 		if hasExternal {
-			query = query.Where("session_id = ? AND (message_id = ? OR external_message_id = ?)", sessionID, numericID, messageID)
+			query = memory.WhereMessageID(query, sessionID, messageID, &numericID)
 		} else {
 			query = query.Where("session_id = ? AND message_id = ?", sessionID, numericID)
 		}
