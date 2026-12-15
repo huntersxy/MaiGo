@@ -711,7 +711,8 @@ func isSnapshotCredentialKey(key string) bool {
 }
 
 func isSnapshotDataURI(value string) bool {
-	lower := strings.ToLower(strings.TrimSpace(value))
+	value = strings.TrimSpace(value)
+	lower := strings.ToLower(value[:min(len(value), len("data:image/"))])
 	return strings.HasPrefix(lower, "data:image/") || strings.HasPrefix(lower, "data:audio/") ||
 		strings.HasPrefix(lower, "data:video/")
 }
