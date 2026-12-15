@@ -106,6 +106,7 @@ func (r *DualPathRetriever) buildParagraphResultsFromIDs(hashValues []string, sc
 	if err != nil {
 		return nil, err
 	}
+	personTarget, personNames := r.candidatePersonNames(temporal, scope, paragraphMap, nil, nil, 0, 0)
 	results := make([]RetrievalResult, 0, len(hashValues))
 	seen := make(map[string]struct{}, len(hashValues))
 	limit := len(hashValues)
@@ -126,7 +127,7 @@ func (r *DualPathRetriever) buildParagraphResultsFromIDs(hashValues []string, sc
 		if !exists {
 			continue
 		}
-		if temporal != nil && !r.isTemporalMatch(paragraph, temporal) {
+		if temporal != nil && !r.isTemporalMatchWithEntities(paragraph, temporal, personTarget, personNames) {
 			continue
 		}
 		seen[hashValue] = struct{}{}

@@ -563,6 +563,7 @@ func (r *DualPathRetriever) collectMixedCandidates(queryEmbedding []float32, tem
 	relCandidates := []RetrievalResult{}
 	seenPara := map[string]struct{}{}
 	seenRel := map[string]struct{}{}
+	personTarget, personNames := r.candidatePersonNames(temporal, scope, paragraphMap, nil, nil, 0, 0)
 	relationShadowedByParagraph := false
 
 	for index, hashValue := range ids {
@@ -581,7 +582,7 @@ func (r *DualPathRetriever) collectMixedCandidates(queryEmbedding []float32, tem
 				relationShadowedByParagraph = true
 			}
 			if _, seen := seenPara[hashValue]; !seen {
-				if temporal != nil && !r.isTemporalMatch(paragraph, temporal) {
+				if temporal != nil && !r.isTemporalMatchWithEntities(paragraph, temporal, personTarget, personNames) {
 					continue
 				}
 				seenPara[hashValue] = struct{}{}

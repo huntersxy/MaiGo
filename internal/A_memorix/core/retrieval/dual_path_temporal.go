@@ -223,41 +223,36 @@ func (r *DualPathRetriever) isTemporalMatchWithEntities(paragraph map[string]any
 	return true
 }
 
-// matchesPersonFilter 对齐 _matches_person_filter，按实体名包含关系判断人物命中
-func (r *DualPathRetriever) matchesPersonFilter(paragraphHash string, person string) bool {
-	target := strings.ToLower(strings.TrimSpace(person))
-	if target == "" {
-		return true
+// 人物过滤按候选池批量加载，先排除作用域外的段落。
+func (r *DualPathRetriever) candidatePersonNames(temporal *TemporalQueryOptions, scope *RetrievalScope, direct map[string]map[string]any, relations, entities map[string][]map[string]any, relationLimit, entityLimit int) (string, map[string][]string) {
+	if temporal == nil || strings.TrimSpace(temporal.Person) == "" {
+		return "", nil
 	}
-	if r.metadataStore == nil {
-		return false
+	paragraphs := make([]map[string]any, 0, len(direct))
+	add := func(p map[string]any) {
+		if scope != nil {
+			if _, ok := scope.ParagraphIDs[strings.TrimSpace(stringFromMap(p, "hash"))]; !ok {
+				return
+			}
+		}
+		paragraphs = append(paragraphs, p)
 	}
-	entitiesByParagraph, err := r.metadataStore.GetParagraphEntityNames([]string{paragraphHash})
-	if err != nil {
-		zap.L().Warn("查询段落实体失败", zap.String("hash", paragraphHash), zap.Error(err))
-		return false
+	for _, p := range direct {
+		add(p)
 	}
-	entities, exists := entitiesByParagraph[paragraphHash]
-	if !exists {
-		if trimmed := strings.TrimSpace(paragraphHash); trimmed != paragraphHash {
-			entities = entitiesByParagraph[trimmed]
+	addGroups := func(groups map[string][]map[string]any, limit int) {
+		for _, group := range groups {
+			if limit >= 0 && len(group) > limit {
+				group = group[:limit]
+			}
+			for _, p := range group {
+				add(p)
+			}
 		}
 	}
-	return matchesPersonEntities(entities, target)
-}
-
-// isTemporalMatch 对齐 _is_temporal_match
-func (r *DualPathRetriever) isTemporalMatch(paragraph map[string]any, temporal *TemporalQueryOptions) bool {
-	if temporal == nil {
-		return true
-	}
-	if temporal.Source != "" && stringFromMap(paragraph, "source") != temporal.Source {
-		return false
-	}
-	if !r.matchesEffectiveTime(paragraph, temporal) {
-		return false
-	}
-	return r.matchesPersonFilter(stringFromMap(paragraph, "hash"), temporal.Person)
+	addGroups(relations, relationLimit)
+	addGroups(entities, entityLimit)
+	return r.loadParagraphEntitiesForPerson(paragraphs, temporal)
 }
 
 // applyTemporalFilterToParagraphs 对齐 _apply_temporal_filter_to_paragraphs
