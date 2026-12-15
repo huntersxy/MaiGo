@@ -298,6 +298,13 @@ func (s *DeleteAdminService) snapshotRelationItem(hashValue string) map[string]a
 			paragraphHashes = append(paragraphHashes, rowString(item, "paragraph_hash"))
 		}
 	}
+	return relationSnapshot(hashValue, row, paragraphHashes)
+}
+
+func relationSnapshot(hashValue string, row map[string]any, paragraphHashes []string) map[string]any {
+	if paragraphHashes == nil {
+		paragraphHashes = []string{}
+	}
 	itemKey := firstNonEmpty(row["hash"], hashValue)
 	return map[string]any{
 		"item_type": "relation",

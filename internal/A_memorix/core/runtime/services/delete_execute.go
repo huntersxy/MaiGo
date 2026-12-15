@@ -4,6 +4,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -114,6 +115,13 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 			if err != nil {
 				return err
 			}
+			byParagraph := make(map[string][]any, len(paragraphHashes))
+			for _, value := range asList(currentSnapshot["evidence"]) {
+				evidence := asMap(value)
+				if hash := strings.TrimSpace(asString(evidence["evidence_id"])); hash != "" {
+					byParagraph[hash] = append(byParagraph[hash], evidence)
+				}
+			}
 			for _, item := range items {
 				if asString(item["item_type"]) != "paragraph" {
 					continue
@@ -123,12 +131,9 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 				if payload == nil {
 					payload = map[string]any{}
 				}
-				filteredEvidence := make([]any, 0)
-				for _, value := range asList(currentSnapshot["evidence"]) {
-					evidence := asMap(value)
-					if evidence != nil && strings.TrimSpace(asString(evidence["evidence_id"])) == paragraphHash {
-						filteredEvidence = append(filteredEvidence, evidence)
-					}
+				filteredEvidence := byParagraph[paragraphHash]
+				if filteredEvidence == nil {
+					filteredEvidence = []any{}
 				}
 				payload["fact_evidence_snapshot"] = map[string]any{
 					"paragraph_hashes": []string{paragraphHash},
@@ -153,11 +158,11 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 				"state":      "prepared",
 			},
 		}
-		operation, err := s.Meta().CreateDeleteOperation(createInput)
+		id, err := s.Meta().RecordDeleteOperation(createInput)
 		if err != nil {
 			return err
 		}
-		operationID = rowString(operation, "operation_id")
+		operationID = id
 
 		paragraphHashes := plan.TargetHashes["paragraphs"]
 		entityHashes := plan.TargetHashes["entities"]
@@ -228,7 +233,10 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 		}, tx.Conn()); err != nil {
 			return err
 		}
-		s.enqueueProfileRefreshes(items, "delete_admin_execute", tx.Conn())
+		ids, err := s.enqueueProfileRefreshes(items, "delete_admin_execute", tx.Conn())
+		if err != nil {
+			return err
+		}
 
 		errorMessage := ""
 		if len(entityHashes) == 0 && len(relationHashes) == 0 && len(paragraphHashes) == 0 && plan.MatchedSourceCount == 0 {
@@ -237,6 +245,7 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 		planResult = buildStandardDeleteResult(mode, operationID, plan.Counts, affectedSources,
 			len(entityHashes), len(relationHashes), len(paragraphHashes), plan.MatchedSourceCount,
 			0, plan.RequestedSourceCount, plan.MatchedSourceCount, errorMessage)
+		planResult["profile_refresh_person_ids"] = ids
 		return nil
 	})
 	if txErr != nil {
@@ -264,7 +273,6 @@ func (s *DeleteAdminService) executeDeleteAction(ctx context.Context, mode strin
 	planResult["cleanup"] = cleanup
 	planResult["stale_relation_hashes"] = staleRelationHashes
 	planResult["skipped_due_to_concurrent_change"] = len(staleRelationHashes)
-	planResult["profile_refresh_person_ids"] = s.profilePersonIDs(planResult)
 	return planResult, nil
 }
 
@@ -396,81 +404,80 @@ func buildDeleteCleanupJobs(targetHashes map[string][]string) []storage.CleanupJ
 	return jobs
 }
 
-// enqueueProfileRefreshes 对齐 _enqueue_delete_profile_refreshes
-func (s *DeleteAdminService) enqueueProfileRefreshes(items []map[string]any, reason string, conn *storage.Conn) []string {
-	personIDs := s.profilePersonIDsForItems(items)
-	for _, personID := range personIDs {
-		s.Meta().EnqueuePersonProfileRefresh(storage.PersonProfileRefreshEnqueueInput{
-			PersonID: personID, Reason: reason, Conn: conn,
-		})
+// 从快照与当前证据中批量解析关联人物，刷新请求和操作记录在同一事务提交。
+func (s *DeleteAdminService) enqueueProfileRefreshes(items []map[string]any, reason string, conn *storage.Conn) ([]string, error) {
+	ids := []string{}
+	hashes := []string{}
+	addMetadata := func(raw any) {
+		meta := asMap(raw)
+		if text, ok := raw.(string); ok {
+			meta = jsonObject(text)
+		}
+		ids = append(ids, tokens(meta["person_ids"], meta["person_id"], meta["target_person_id"])...)
 	}
-	return personIDs
-}
-
-// profilePersonIDsForItems 收集删除项关联的人物 ID
-func (s *DeleteAdminService) profilePersonIDsForItems(items []map[string]any) []string {
-	out := []string{}
-	seen := map[string]struct{}{}
-	appendID := func(value string) {
-		token := strings.TrimSpace(value)
-		if token == "" {
-			return
+	addParagraph := func(row map[string]any) {
+		addMetadata(row["metadata"])
+		if person, ok := strings.CutPrefix(strings.TrimSpace(rowString(row, "source")), "person_fact:"); ok {
+			ids = append(ids, person)
 		}
-		if _, ok := seen[token]; ok {
-			return
-		}
-		seen[token] = struct{}{}
-		out = append(out, token)
 	}
 	for _, item := range items {
 		payload := asMap(item["payload"])
-		paragraphHashes := []string{}
 		switch asString(item["item_type"]) {
 		case "paragraph":
-			paragraphHashes = append(paragraphHashes, asString(item["item_hash"]))
+			paragraph := asMap(payload["paragraph"])
+			addParagraph(paragraph)
+			hashes = append(hashes, rowString(paragraph, "hash"), rowString(item, "item_hash"))
+			for _, claim := range asList(asMap(payload["fact_evidence_snapshot"])["claims"]) {
+				row := asMap(claim)
+				if strings.EqualFold(strings.TrimSpace(rowString(row, "scope_type")), "person") {
+					ids = append(ids, rowString(row, "scope_id"))
+				}
+			}
+			for _, ref := range asList(payload["external_refs"]) {
+				addMetadata(asMap(ref)["metadata"])
+			}
 		case "relation":
-			for _, hashValue := range asStringSlice(payload["paragraph_hashes"]) {
-				paragraphHashes = append(paragraphHashes, hashValue)
-			}
+			hashes = append(hashes, asStringSlice(payload["paragraph_hashes"])...)
 		case "entity":
-			for _, linkValue := range asList(payload["paragraph_links"]) {
-				link := asMap(linkValue)
-				if hashValue := rowString(link, "paragraph_hash"); hashValue != "" {
-					paragraphHashes = append(paragraphHashes, hashValue)
-				}
-			}
-		}
-		for _, hashValue := range paragraphHashes {
-			row, err := s.Meta().GetParagraph(hashValue)
-			if err != nil || row == nil {
-				continue
-			}
-			metadata := jsonObject(rowString(row, "metadata"))
-			for _, key := range []string{"person_ids", "person_id", "target_person_id"} {
-				switch typed := metadata[key].(type) {
-				case string:
-					appendID(typed)
-				case []any:
-					for _, value := range typed {
-						appendID(asString(value))
-					}
-				}
-			}
-			source := rowString(row, "source")
-			if strings.HasPrefix(source, "person_fact:") {
-				appendID(strings.TrimPrefix(source, "person_fact:"))
+			for _, link := range asList(payload["paragraph_links"]) {
+				hashes = append(hashes, rowString(asMap(link), "paragraph_hash"))
 			}
 		}
 	}
-	return out
-}
-
-// profilePersonIDs 从执行结果反推人物刷新 ID，供返回结构补齐
-func (s *DeleteAdminService) profilePersonIDs(result map[string]any) []string {
-	if ids, ok := result["profile_refresh_person_ids"].([]string); ok {
-		return ids
+	if hashes = tokens(hashes); len(hashes) > 0 {
+		encoded, err := json.Marshal(hashes)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.Meta().Query(`SELECT source, metadata FROM paragraphs WHERE hash IN (SELECT value FROM json_each(?))`, string(encoded))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			addParagraph(row)
+		}
+		claims, err := s.Meta().Query(`WITH selected(hash) AS (SELECT value FROM json_each(?))
+        SELECT scope_id FROM fact_claims WHERE lower(trim(scope_type))='person' AND claim_id IN (
+          SELECT claim_id FROM fact_evidence WHERE (evidence_type='paragraph' AND evidence_id IN selected)
+          OR (evidence_type='source' AND json_extract(metadata_json,'$.paragraph_hash') IN selected)
+        ) ORDER BY claim_id`, string(encoded))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range claims {
+			ids = append(ids, rowString(row, "scope_id"))
+		}
 	}
-	return []string{}
+	ids = tokens(ids)
+	if pyTruthy(s.Cfg("person_profile.enabled", true)) {
+		for _, id := range ids {
+			if _, err := s.Meta().EnqueuePersonProfileRefresh(storage.PersonProfileRefreshEnqueueInput{PersonID: id, Reason: reason, Conn: conn}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return ids, nil
 }
 
 // purgeDeletedMemory 对齐 _purge_deleted_memory

@@ -53,7 +53,8 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 	restored := []string{}
 	paragraphRelations := map[string][]string{}
 	restoreJobs := []storage.CleanupJobSpec{}
-	operationResult := map[string]any{}
+	var recordedID string
+	var profileIDs []string
 
 	txErr := s.writeTransaction(func(s *DeleteAdminService, tx *storage.Tx) error {
 		for _, hashValue := range tokensList {
@@ -121,11 +122,11 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 			},
 			OperationID: &operationID,
 		}
-		operation, err := s.Meta().CreateDeleteOperation(createInput)
+		id, err := s.Meta().RecordDeleteOperation(createInput)
 		if err != nil {
 			return err
 		}
-		operationResult = operation
+		recordedID = id
 
 		for _, item := range items {
 			payload := asMap(item["payload"])
@@ -151,24 +152,20 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 				return err
 			}
 		}
-		return nil
+		profileIDs, err = s.enqueueProfileRefreshes(items, "delete_admin_relation_restore", tx.Conn())
+		if err != nil {
+			return err
+		}
+		_, err = s.Meta().RebuildRelationHashAliases(tx.Conn())
+		return err
 	})
 	if txErr != nil {
 		return map[string]any{"success": false, "error": txErr.Error(), "failures": failures}
 	}
-	if len(operationResult) == 0 {
+	if recordedID == "" {
 		return map[string]any{
 			"success": false, "restored_hashes": []string{}, "restored_count": 0,
 			"failures": failures, "error": "未命中可恢复关系",
-		}
-	}
-	if len(restored) > 0 {
-		for _, hashValue := range restored {
-			s.Meta().EnqueuePersonProfileRefresh(storage.PersonProfileRefreshEnqueueInput{
-				PersonID: "", Reason: "delete_admin_relation_restore",
-			})
-			_ = hashValue
-			break
 		}
 	}
 	cleanup := map[string]any{}
@@ -183,13 +180,14 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 		status = rowString(refreshed, "status")
 	}
 	return map[string]any{
-		"success":         status == "restored",
-		"operation_id":    operationID,
-		"status":          status,
-		"restored_hashes": restored,
-		"restored_count":  len(restored),
-		"failures":        failures,
-		"cleanup":         cleanup,
+		"success":                    status == "restored",
+		"operation_id":               operationID,
+		"status":                     status,
+		"restored_hashes":            restored,
+		"profile_refresh_person_ids": profileIDs,
+		"restored_count":             len(restored),
+		"failures":                   failures,
+		"cleanup":                    cleanup,
 	}
 }
 
@@ -225,6 +223,7 @@ func (s *DeleteAdminService) restoreDeleteOperation(ctx context.Context, operati
 			"error": fmt.Sprintf("operation 当前状态不允许恢复: %s", status)}
 	}
 	items := operationItems(operation)
+	var profileIDs []string
 	restoredEntities := 0
 	restoredParagraphs := 0
 	restoredRelations := 0
@@ -359,7 +358,13 @@ func (s *DeleteAdminService) restoreDeleteOperation(ctx context.Context, operati
 				return err
 			}
 		}
-		return nil
+		var refreshErr error
+		profileIDs, refreshErr = s.enqueueProfileRefreshes(items, "delete_admin_restore", tx.Conn())
+		if refreshErr != nil {
+			return refreshErr
+		}
+		_, refreshErr = s.Meta().RebuildRelationHashAliases(tx.Conn())
+		return refreshErr
 	})
 	if txErr != nil {
 		return map[string]any{"success": false, "error": txErr.Error()}
@@ -376,15 +381,16 @@ func (s *DeleteAdminService) restoreDeleteOperation(ctx context.Context, operati
 		finalStatus = rowString(refreshed, "status")
 	}
 	return map[string]any{
-		"success":                 finalStatus == "restored",
-		"operation_id":            operationID,
-		"restored_entities":       restoredEntities,
-		"restored_paragraphs":     restoredParagraphs,
-		"restored_relations":      restoredRelations,
-		"sources":                 sources,
-		"cleanup":                 cleanup,
-		"restored_relation_count": restoredRelations,
-		"relation_failures":       []any{},
+		"success":                    finalStatus == "restored",
+		"operation_id":               operationID,
+		"restored_entities":          restoredEntities,
+		"profile_refresh_person_ids": profileIDs,
+		"restored_paragraphs":        restoredParagraphs,
+		"restored_relations":         restoredRelations,
+		"sources":                    sources,
+		"cleanup":                    cleanup,
+		"restored_relation_count":    restoredRelations,
+		"relation_failures":          []any{},
 	}
 }
 
