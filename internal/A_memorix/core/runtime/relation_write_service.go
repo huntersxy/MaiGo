@@ -20,7 +20,7 @@ type RelationWriteResult struct {
 type RelationWriteService interface {
 	UpsertRelationsWithVectors(ctx context.Context, relations [][3]string, confidence float64, sourceParagraph string, metadata map[string]any, writeVector bool) ([]RelationWriteResult, error)
 	UpsertRelationWithVector(ctx context.Context, subject string, predicate string, object string, confidence float64, sourceParagraph string, metadata map[string]any, writeVector bool) (RelationWriteResult, error)
-	EnsureRelationVector(ctx context.Context, hashValue string, subject string, predicate string, object string, typedID bool) (RelationWriteResult, error)
+	EnsureRelationVector(ctx context.Context, hashValue string, subject string, predicate string, object string, typedID bool, beforeVectorWrite func() error) (RelationWriteResult, error)
 }
 
 // BuildRelationVectorText 双表达关系向量文本，对齐 build_relation_vector_text

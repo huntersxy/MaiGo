@@ -197,14 +197,11 @@ func (r *Runtime) ingestDeps() services.IngestDeps {
 			result, err := r.relationWriteService.UpsertRelationWithVector(ctx, subject, predicate, object, confidence, sourceParagraph, metadata, writeVector)
 			return result.HashValue, err
 		},
-		EnsureRelationVector: func(ctx context.Context, hashValue, subject, predicate, object string, typedID bool, beforeVectorWrite func()) (bool, bool, error) {
-			if beforeVectorWrite != nil {
-				beforeVectorWrite()
-			}
+		EnsureRelationVector: func(ctx context.Context, hashValue, subject, predicate, object string, typedID bool, beforeVectorWrite func() error) (bool, bool, error) {
 			if r.relationWriteService == nil {
 				return false, false, fmt.Errorf("关系写入服务未初始化")
 			}
-			result, err := r.relationWriteService.EnsureRelationVector(ctx, hashValue, subject, predicate, object, typedID)
+			result, err := r.relationWriteService.EnsureRelationVector(ctx, hashValue, subject, predicate, object, typedID, beforeVectorWrite)
 			return result.VectorWritten, result.VectorAlreadyExists, err
 		},
 		ShouldAutoEnqueueEpisode: func(sourceType string) bool {

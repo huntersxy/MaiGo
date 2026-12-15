@@ -14,6 +14,8 @@ func (k *Kernel) SetEmbeddingDimension(dimension int) {
 	}
 }
 
+func (k *Kernel) StorageCleanupLock() *sync.Mutex { return &k.storageCleanupLock }
+
 // VectorRebuildLock 返回向量重建互斥锁
 func (k *Kernel) VectorRebuildLock() *sync.Mutex {
 	return &k.vectorRebuildLock
