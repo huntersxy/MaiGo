@@ -98,6 +98,7 @@ func (r *DualPathRetriever) collectDualGraphEvidence(queryEmbedding []float32, t
 		}
 	}
 
+	personTarget, personNames := r.candidatePersonNames(temporal, scope, nil, relationParagraphs, entityParagraphs, cfg.RelationExpandPerHit, cfg.EntityExpandPerHit)
 	type expandedEntry struct {
 		Score     float64
 		Order     int
@@ -159,7 +160,7 @@ func (r *DualPathRetriever) collectDualGraphEvidence(queryEmbedding []float32, t
 					continue
 				}
 			}
-			if temporal != nil && !r.isTemporalMatch(paragraph, temporal) {
+			if temporal != nil && !r.isTemporalMatchWithEntities(paragraph, temporal, personTarget, personNames) {
 				continue
 			}
 			groundingFactor := graphEvidenceGroundingFactor(evidence, paragraph)
@@ -309,6 +310,7 @@ func (r *DualPathRetriever) applyLegacyVectorCandidates(data *legacyVectorData, 
 	if data == nil || len(data.legacyIDs) == 0 {
 		return
 	}
+	personTarget, personNames := r.candidatePersonNames(temporal, scope, data.paragraphMap, data.relationParagraphs, data.entityParagraphs, -1, -1)
 	limit := len(data.legacyIDs)
 	if len(data.legacyScores) < limit {
 		limit = len(data.legacyScores)
@@ -327,7 +329,7 @@ func (r *DualPathRetriever) applyLegacyVectorCandidates(data *legacyVectorData, 
 			if _, exists := candidates[paragraphHash]; exists {
 				continue
 			}
-			if temporal != nil && !r.isTemporalMatch(paragraph, temporal) {
+			if temporal != nil && !r.isTemporalMatchWithEntities(paragraph, temporal, personTarget, personNames) {
 				continue
 			}
 			r.addCandidateScore(candidates, order, paragraph, "semantic", score, "legacy_vector_view", temporal)
@@ -358,7 +360,7 @@ func (r *DualPathRetriever) applyLegacyVectorCandidates(data *legacyVectorData, 
 					continue
 				}
 			}
-			if temporal != nil && !r.isTemporalMatch(supportParagraph, temporal) {
+			if temporal != nil && !r.isTemporalMatchWithEntities(supportParagraph, temporal, personTarget, personNames) {
 				continue
 			}
 			candidate := r.ensureParagraphCandidate(candidates, order, supportParagraph, temporal)
@@ -501,6 +503,7 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 	}
 
 	if embeddingOK && queryEmbedding != nil {
+		personTarget, personNames := r.candidatePersonNames(temporal, scope, paragraphMap, nil, nil, 0, 0)
 		limit := len(paragraphIDs)
 		if len(paragraphScores) < limit {
 			limit = len(paragraphScores)
@@ -510,7 +513,7 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 			if !exists || paragraph == nil {
 				continue
 			}
-			if temporal != nil && !r.isTemporalMatch(paragraph, temporal) {
+			if temporal != nil && !r.isTemporalMatchWithEntities(paragraph, temporal, personTarget, personNames) {
 				continue
 			}
 			r.addCandidateScore(candidates, &order, paragraph, "semantic", paragraphScores[index], "paragraph_vector_pool", temporal)
