@@ -740,8 +740,14 @@ func (c *snapshotAssetCollector) writeImage(data, mimeType string) (string, stri
 		dir, dirErr := os.Lstat(c.dir)
 		private := dirErr == nil && dir.IsDir() &&
 			(dir.Mode().Perm()&0o077 == 0 || os.Chmod(c.dir, 0o700) == nil)
-		linked := private && (fileio.LinkMatchingContent(media.StickerCachePath(boot.MediaDir, decoded), path, decoded) ||
-			(boot.EmojiDir != "" && fileio.LinkMatchingContent(filepath.Join(boot.EmojiDir, name), path, decoded)))
+		cacheName := name
+		if extension == "jpg" {
+			cacheName = hash + ".jpeg"
+		}
+		linked := private && (fileio.LinkMatchingContent(filepath.Join(config.InstanceRoot(), "data", "images", cacheName), path, decoded) ||
+			(boot.EmojiDir != "" && fileio.LinkMatchingContent(filepath.Join(boot.EmojiDir, cacheName), path, decoded)) ||
+			(extension == "jpg" && boot.EmojiDir != "" && fileio.LinkMatchingContent(filepath.Join(boot.EmojiDir, name), path, decoded)) ||
+			fileio.LinkMatchingContent(media.StickerCachePath(boot.MediaDir, decoded), path, decoded))
 		if !linked {
 			if writeErr := fileio.WriteColdFile(path, decoded); writeErr != nil {
 				return "", "", writeErr
