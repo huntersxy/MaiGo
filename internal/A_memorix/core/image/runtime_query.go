@@ -39,15 +39,15 @@ func (r *ImageMemoryRuntime) Search(ctx context.Context, request SearchRequest) 
 		occurrencesByAsset[assetID] = append(occurrencesByAsset[assetID], occurrence)
 	}
 	if len(occurrencesByAsset) == 0 {
-		status, err := r.EnsureEmbeddingSpace(ctx)
-		if err != nil {
+		if err := r.ensureEmbeddingSpace(ctx); err != nil {
 			return nil, err
 		}
 		elapsed := round2(float64(time.Since(started).Nanoseconds()) / 1e6)
-		statusText := rowString(status, "status")
+		snapshot := r.snapshot()
+		statusText := snapshot.status
 		errorText := ""
 		if statusText != "ready" {
-			errorText = stringOr(status["message"], "")
+			errorText = snapshot.message
 		}
 		return map[string]any{
 			"status":               statusText,
@@ -89,12 +89,12 @@ func (r *ImageMemoryRuntime) Search(ctx context.Context, request SearchRequest) 
 	}
 	timings["scope"] = round2(float64(time.Since(started).Nanoseconds()) / 1e6)
 	stageStarted := time.Now()
-	status, err := r.EnsureEmbeddingSpace(ctx)
-	if err != nil {
+	if err := r.ensureEmbeddingSpace(ctx); err != nil {
 		return nil, err
 	}
-	store := r.VectorStore()
-	statusText := rowString(status, "status")
+	snapshot := r.snapshot()
+	store := snapshot.vectorStore
+	statusText := snapshot.status
 	var queryVector []float32
 	hasQueryVector := false
 	if statusText == "ready" && store != nil {
@@ -267,7 +267,7 @@ func (r *ImageMemoryRuntime) Search(ctx context.Context, request SearchRequest) 
 	timings["total"] = round2(float64(time.Since(started).Nanoseconds()) / 1e6)
 	errorText := ""
 	if statusText != "ready" {
-		errorText = stringOr(status["message"], "")
+		errorText = snapshot.message
 	}
 	return map[string]any{
 		"status":               statusText,

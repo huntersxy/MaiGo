@@ -11,30 +11,42 @@ import (
 
 // EnsureEmbeddingSpace 对齐 Python ensure_embedding_space，探测并加载图片向量空间
 func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[string]any, error) {
-	snapshot := r.snapshot()
-	if snapshot.vectorStore != nil && snapshot.status == "ready" {
-		return r.Status()
+	if err := r.ensureEmbeddingSpace(ctx); err != nil {
+		return nil, err
+	}
+	return r.Status()
+}
+
+func (r *ImageMemoryRuntime) embeddingReady() bool {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.vectorStore != nil && r.statusValue == "ready"
+}
+
+// 内部调用只检查向量空间，不读取管理页的全库统计。
+func (r *ImageMemoryRuntime) ensureEmbeddingSpace(ctx context.Context) error {
+	if r.embeddingReady() {
+		return nil
 	}
 	r.initializationMu.Lock()
 	defer r.initializationMu.Unlock()
-	snapshot = r.snapshot()
-	if snapshot.vectorStore != nil && snapshot.status == "ready" {
-		return r.Status()
+	if r.embeddingReady() {
+		return nil
 	}
 	report, err := r.embedder.Probe(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !truthy(report["available"]) {
 		r.setStatus("unavailable", stringOr(report["message"], "图片嵌入模型不可用"))
-		return r.Status()
+		return nil
 	}
 	// Python 用 dict(report.get("fingerprint") or {}) 处理缺失指纹，非空但不可转映射才失败
 	fingerprint := map[string]any{}
 	if fingerprintValue := report["fingerprint"]; fingerprintValue != nil {
 		parsed, ok := asStringMap(fingerprintValue)
 		if !ok {
-			return nil, runtimeErrorf("图片嵌入探测返回的指纹格式无效")
+			return runtimeErrorf("图片嵌入探测返回的指纹格式无效")
 		}
 		fingerprint = fingerprintCopy(parsed)
 	}
@@ -48,22 +60,22 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 	}
 	dimension, err := valueToInt(dimensionValue)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if fpHash == "" || dimension <= 0 {
 		r.setStatus("failed", "图片嵌入探测没有返回可验证的指纹和维度")
-		return r.Status()
+		return nil
 	}
 	state, err := r.metadataStore.GetImageRuntimeState()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	previousHash := stringOr(state["fingerprint_hash"], "")
 	generation := 0
 	if rawGeneration, exists := state["generation"]; exists && rawGeneration != nil {
 		generation, err = valueToInt(rawGeneration)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if previousHash != fpHash {
@@ -83,20 +95,20 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 		DataDir:          directory,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	minTrainThreshold, err := r.cfgInt("min_train_threshold", 40)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	store.SetMinTrainThreshold(minTrainThreshold)
 	if store.HasData() {
 		if err := store.Load(directory, fingerprint, nil, ""); err != nil {
-			return nil, err
+			return err
 		}
 		warmup := store.WarmupIndex(true)
 		if !truthy(warmup["ok"]) {
-			return nil, runtimeErrorf("图片索引预热失败: %s", pythonStr(warmup["error"]))
+			return runtimeErrorf("图片索引预热失败: %s", pythonStr(warmup["error"]))
 		}
 	}
 	embeddings, err := r.metadataStore.Query(
@@ -105,7 +117,7 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 		fpHash,
 	)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, embedding := range embeddings {
 		assetID := rowString(embedding, "asset_id")
@@ -121,13 +133,13 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 				return enqueueErr
 			})
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	deletedRows, err := r.metadataStore.Query("SELECT asset_id FROM image_assets WHERE status='deleted'")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	deletedIDs := make([]string, 0, len(deletedRows))
 	for _, row := range deletedRows {
@@ -136,11 +148,11 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 	if len(deletedIDs) > 0 {
 		deletedCount, err := store.Delete(deletedIDs)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if deletedCount > 0 {
 			if err := r.persist(store, fingerprint); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
@@ -148,10 +160,10 @@ func (r *ImageMemoryRuntime) EnsureEmbeddingSpace(ctx context.Context) (map[stri
 		return r.metadataStore.SetImageRuntimeState(int64(generation), fpHash, int64(dimension), "ready", tx.Conn())
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	r.setReady(store, fingerprint, int64(generation), stringOr(report["message"], "图片嵌入空间已就绪"))
-	return r.Status()
+	return nil
 }
 
 // publishAssetOnly 对齐 Python _publish_asset_only，发布资产并写入元数据

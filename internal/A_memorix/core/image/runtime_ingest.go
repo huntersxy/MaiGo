@@ -166,45 +166,58 @@ func (r *ImageMemoryRuntime) Ingest(ctx context.Context, request IngestRequest) 
 
 // ProcessJobsOnce 对齐 Python process_jobs_once，领取并发布图片嵌入任务
 func (r *ImageMemoryRuntime) ProcessJobsOnce(ctx context.Context) (map[string]any, error) {
-	status, err := r.EnsureEmbeddingSpace(ctx)
+	claimed, processed, err := r.processJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	store := r.VectorStore()
-	if rowString(status, "status") != "ready" || store == nil {
-		result := map[string]any{"claimed": 0, "processed": 0}
-		finalStatus, statusErr := r.Status()
-		if statusErr != nil {
-			return nil, statusErr
-		}
-		mergeMaps(result, finalStatus)
-		return result, nil
+	result, err := r.Status()
+	if err != nil {
+		return nil, err
+	}
+	result["claimed"] = claimed
+	result["processed"] = processed
+	return result, nil
+}
+
+// PollJobs 执行后台轮询，不构造无人读取的管理页响应。
+func (r *ImageMemoryRuntime) PollJobs(ctx context.Context) error {
+	_, _, err := r.processJobs(ctx)
+	return err
+}
+
+func (r *ImageMemoryRuntime) processJobs(ctx context.Context) (int, int, error) {
+	if err := r.ensureEmbeddingSpace(ctx); err != nil {
+		return 0, 0, err
 	}
 	snapshot := r.snapshot()
+	store := snapshot.vectorStore
+	if snapshot.status != "ready" || store == nil {
+		return 0, 0, nil
+	}
 	fpHash := FingerprintHash(snapshot.fingerprint)
 	enqueueBatch, err := r.cfgInt("job_enqueue_batch_size", 200)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	if _, err := r.metadataStore.EnqueueUnindexedImageAssets(fpHash, snapshot.generation, enqueueBatch); err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	leaseToken := randomHex32()
 	leaseSeconds, err := r.cfgFloat("job_lease_seconds", 120.0)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	maxRetries, err := r.cfgInt("job_max_retries", 5)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	jobBatch, err := r.cfgInt("job_batch_size", 4)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	jobs, err := r.metadataStore.ClaimImageEmbeddingJobs(leaseToken, leaseSeconds, 1+maxRetries, jobBatch)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	processed := 0
 	for _, job := range jobs {
@@ -213,35 +226,29 @@ func (r *ImageMemoryRuntime) ProcessJobsOnce(ctx context.Context) (map[string]an
 		jobErr := r.processEmbeddingJob(ctx, jobID, assetID, leaseToken, fpHash, snapshot, store, &processed)
 		if jobErr != nil {
 			if _, failErr := r.metadataStore.FailImageEmbeddingJob(jobID, leaseToken, jobErr.Error()); failErr != nil {
-				return nil, failErr
+				return 0, 0, failErr
 			}
 		}
 	}
 	if processed > 0 {
 		if err := r.persist(store, snapshot.fingerprint); err != nil {
-			return nil, err
+			return 0, 0, err
 		}
 	}
 	minTrainThreshold, err := r.cfgInt("min_train_threshold", 40)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	if store.NeedsTraining(minTrainThreshold) {
 		warmup := store.WarmupIndex(true)
 		if !truthy(warmup["ok"]) {
-			return nil, runtimeErrorf("图片索引训练失败: %s", pythonStr(warmup["error"]))
+			return 0, 0, runtimeErrorf("图片索引训练失败: %s", pythonStr(warmup["error"]))
 		}
 		if err := r.persist(store, snapshot.fingerprint); err != nil {
-			return nil, err
+			return 0, 0, err
 		}
 	}
-	result := map[string]any{"claimed": len(jobs), "processed": processed}
-	finalStatus, err := r.Status()
-	if err != nil {
-		return nil, err
-	}
-	mergeMaps(result, finalStatus)
-	return result, nil
+	return len(jobs), processed, nil
 }
 
 // processEmbeddingJob 处理单条图片嵌入任务，返回错误由调用方标记失败
