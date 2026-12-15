@@ -291,7 +291,19 @@ func resolveManagedCommand(ctx context.Context, cfg Config) []string {
 }
 
 func syncManagedPythonEnv(ctx context.Context, uvBin, dir string) error {
-	cmd := exec.CommandContext(ctx, uvBin, "sync", "--locked", "--no-dev", "--inexact", "--project", dir) // #nosec G204 -- 入口来自运维配置
+	args := []string{"sync", "--locked", "--no-dev", "--inexact", "--project", dir}
+	// 发布目录变化会触发 Bridge 重新构建。已有环境先尝试本地缓存，缺包时仍按锁文件下载。
+	if resolveManagedVenvPython(dir) != "" {
+		cached := exec.CommandContext(ctx, uvBin, append(args, "--offline")...) // #nosec G204 -- uv 来自宿主环境
+		if err := cached.Run(); err == nil {
+			zap.L().Info("python_bridge 已通过本地缓存同步", zap.String("dir", dir))
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	cmd := exec.CommandContext(ctx, uvBin, args...) // #nosec G204 -- uv 来自宿主环境
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
