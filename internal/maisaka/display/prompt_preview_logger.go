@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -116,7 +115,15 @@ func (l *PromptPreviewLogger) WriteRecordFileWithTrace(filePath, content string,
 		}
 	}
 	temporary := filepath.Join(filepath.Dir(filePath), "."+filepath.Base(filePath)+".tmp")
-	if err := os.WriteFile(temporary, []byte(content), 0o644); err != nil {
+	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(content); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(temporary, filePath); err != nil {
@@ -169,36 +176,45 @@ func (l *PromptPreviewLogger) CleanupOrphanImages() (int, error) {
 		}
 		return 0, err
 	}
-	referenced := map[string]struct{}{}
-	records := make([]string, 0)
-	_ = filepath.WalkDir(l.BaseDir, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
+	candidates := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && cacheImageNamePattern.MatchString(entry.Name()) {
+			candidates[entry.Name()] = struct{}{}
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	err = filepath.WalkDir(l.BaseDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
 			return nil
 		}
-		extension := strings.ToLower(filepath.Ext(path))
-		if extension == ".json" || extension == ".jsonl" || extension == ".html" || extension == ".txt" {
-			records = append(records, path)
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".json", ".jsonl", ".html", ".txt":
+		default:
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, name := range imageNamePattern.FindAll(content, -1) {
+			delete(candidates, string(name))
+		}
+		if len(candidates) == 0 {
+			return filepath.SkipAll
 		}
 		return nil
 	})
-	for _, record := range records {
-		content, readErr := os.ReadFile(record)
-		if readErr != nil {
-			continue
-		}
-		for _, name := range imageNamePattern.FindAllString(string(content), -1) {
-			referenced[name] = struct{}{}
-		}
+	if err != nil {
+		return 0, err
 	}
 	deleted := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !cacheImageNamePattern.MatchString(entry.Name()) {
-			continue
-		}
-		if _, ok := referenced[entry.Name()]; ok {
-			continue
-		}
-		if err := os.Remove(filepath.Join(l.ImageDir, entry.Name())); err == nil {
+	for name := range candidates {
+		if err := os.Remove(filepath.Join(l.ImageDir, name)); err == nil {
 			deleted++
 		}
 	}
@@ -274,22 +290,23 @@ func (l *PromptPreviewLogger) trimOverflow(chatDir string) {
 	if err != nil {
 		return
 	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		names = append(names, entry.Name())
-	}
 	limit := l.MaxPreviewGroupsPerChat
 	if limit <= 0 {
 		limit = DefaultMaxPreviewGroupsPerChat
 	}
-	if len(names) <= limit {
-		return
-	}
-	sort.Strings(names)
-	for _, name := range names[:len(names)-limit] {
-		_ = os.Remove(filepath.Join(chatDir, name))
+	// os.ReadDir 已按文件名升序排列。
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if limit > 0 {
+			limit--
+			continue
+		}
+		path := filepath.Join(chatDir, entry.Name())
+		if os.Remove(path) == nil {
+			RemoveReasoningStep(l.BaseDir, path)
+		}
 	}
 }
