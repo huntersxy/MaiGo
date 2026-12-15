@@ -156,7 +156,7 @@ func (p *chatImagePreprocessor) Process(ctx context.Context, msg *onebot.Convers
 			updated, keep, err := p.processOne(ctx, ref, img, settings, sessionID)
 			if err != nil {
 				zap.L().Warn("图片预处理失败，保留原图交给 Agent",
-					zap.Int("image_index", 0), zap.String("url", ref), zap.Error(err))
+					zap.Int("image_index", 0), inboundImageLogField(ref), zap.Error(err))
 				results[0] = imageResult{image: img, keep: true}
 			} else {
 				results[0] = imageResult{image: updated, keep: keep}
@@ -179,7 +179,7 @@ func (p *chatImagePreprocessor) Process(ctx context.Context, msg *onebot.Convers
 				updated, keep, err := p.processOne(ctx, imgRef, img, settings, sessionID)
 				if err != nil {
 					zap.L().Warn("图片预处理失败，保留原图交给 Agent",
-						zap.Int("image_index", idx), zap.String("url", imgRef), zap.Error(err))
+						zap.Int("image_index", idx), inboundImageLogField(imgRef), zap.Error(err))
 					results[idx] = imageResult{image: img, keep: true}
 					return
 				}
@@ -252,7 +252,7 @@ func (p *chatImagePreprocessor) processOne(ctx context.Context, ref string, imag
 	}
 	if len(retained) == 0 {
 		zap.L().Info("入站图片按配置丢弃",
-			zap.String("url", ref), zap.Int64("discarded_bytes", report.DiscardedBytes))
+			inboundImageLogField(ref), zap.Int64("discarded_bytes", report.DiscardedBytes))
 		return image, false, nil
 	}
 	if report.CompressedCount > 0 && retained[0].Image != nil {
@@ -260,14 +260,25 @@ func (p *chatImagePreprocessor) processOne(ctx context.Context, ref string, imag
 		image.File = ""
 	}
 	// 复用已取得的图片内容，避免 Agent 再向适配器下载同一张图。
-	if report.CompressedCount > 0 || image.URL == "" || !strings.HasPrefix(strings.ToLower(ref), "data:image/") {
-		image.URL = "data:" + onebot.SniffImageMime(data) + ";base64," + base64.StdEncoding.EncodeToString(data)
+	if report.CompressedCount > 0 || image.URL == "" || !inboundImagePrefix(ref, "data:image/") {
+		prefix := "data:" + onebot.SniffImageMime(data) + ";base64,"
+		var encoded strings.Builder
+		encoded.Grow(len(prefix) + base64.StdEncoding.EncodedLen(len(data)))
+		encoded.WriteString(prefix)
+		encoder := base64.NewEncoder(base64.StdEncoding, &encoded)
+		if _, err := encoder.Write(data); err != nil {
+			return image, true, err
+		}
+		if err := encoder.Close(); err != nil {
+			return image, true, err
+		}
+		image.URL = encoded.String()
 	}
 	// 表情包走表情系统缓存与描述，才能入库并参与收藏与维护；描述异步构建不阻塞入站
 	if image.SubType == 1 {
 		description, _, emojiErr := emojisystem.DefaultRegistry().GetEmojiDescriptionForSession(ctx, data, "", false, sessionID)
 		if emojiErr != nil {
-			zap.L().Warn("表情包缓存失败", zap.String("url", ref), zap.Error(emojiErr))
+			zap.L().Warn("表情包缓存失败", inboundImageLogField(ref), zap.Error(emojiErr))
 		} else if text := strings.TrimSpace(description.Description); text != "" {
 			image.Desc = text
 		}
@@ -276,7 +287,7 @@ func (p *chatImagePreprocessor) processOne(ctx context.Context, ref string, imag
 	image.RecognitionHash = retained[0].Image.Hash
 	description, descErr := p.manager.GetImageDescription(ctx, image.RecognitionHash, data, false)
 	if descErr != nil {
-		zap.L().Warn("图片缓存或描述调度失败，保留空描述", zap.String("url", ref), zap.Error(descErr))
+		zap.L().Warn("图片缓存或描述调度失败，保留空描述", inboundImageLogField(ref), zap.Error(descErr))
 	} else if strings.TrimSpace(description) != "" {
 		image.Desc = description
 	}
@@ -284,7 +295,7 @@ func (p *chatImagePreprocessor) processOne(ctx context.Context, ref string, imag
 }
 
 func fetchInboundImageBytes(ctx context.Context, ref string, maxBytes int64) ([]byte, error) {
-	if strings.HasPrefix(strings.ToLower(ref), "data:") {
+	if inboundImagePrefix(ref, "data:") {
 		return decodeInboundDataURLImage(ref, maxBytes)
 	}
 	downloadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -340,9 +351,21 @@ func decodeInboundDataURLImage(rawURL string, maxBytes int64) ([]byte, error) {
 	return content, nil
 }
 
+func inboundImagePrefix(ref, prefix string) bool {
+	return len(ref) >= len(prefix) && strings.EqualFold(ref[:len(prefix)], prefix)
+}
+
+func inboundImageLogField(ref string) zap.Field {
+	if inboundImagePrefix(ref, "data:") {
+		return zap.Int("data_url_bytes", len(ref))
+	}
+	url, _, _ := strings.Cut(ref, "?")
+	return zap.String("url", url)
+}
+
 func preprocessableImageRef(ref string) bool {
-	lower := strings.ToLower(strings.TrimSpace(ref))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "data:image/")
+	ref = strings.TrimSpace(ref)
+	return inboundImagePrefix(ref, "http://") || inboundImagePrefix(ref, "https://") || inboundImagePrefix(ref, "data:image/")
 }
 
 // imageMemorySyncBridge 在后台 VLM 描述完成后把描述同步到 A_Memorix 图片记忆

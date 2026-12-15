@@ -593,7 +593,7 @@ func maisakaGuidedReplySchemaMessage(message maisaka.ContextMessage) *schema.Age
 	appendPersistedMedia := func(items []maisaka.ImageComponent, sticker bool) {
 		for _, item := range items {
 			ref := strings.TrimSpace(item.MediaRef)
-			if ref == "" || strings.HasPrefix(strings.ToLower(ref), "data:") || isBase64PicturePayload(ref) {
+			if ref == "" || strings.EqualFold(ref[:min(len(ref), len("data:"))], "data:") || isBase64PicturePayload(ref) {
 				continue
 			}
 			marker := ref
