@@ -157,11 +157,8 @@ func (m *Manager) VLMAvailable() bool {
 // GetImageDescription 获取图片描述，缺少缓存时按 waitForBuild 决定同步构建或后台构建
 func (m *Manager) GetImageDescription(ctx context.Context, imageHash string, imageBytes []byte, waitForBuild bool) (string, error) {
 	hash := strings.TrimSpace(imageHash)
-	if hash == "" {
-		if len(imageBytes) == 0 {
-			return "", errors.New("必须提供图片哈希值或图片字节数据")
-		}
-		hash = sha256Hex(imageBytes)
+	if hash == "" && len(imageBytes) == 0 {
+		return "", errors.New("必须提供图片哈希值或图片字节数据")
 	}
 	var saved *ManagedImage
 	if len(imageBytes) > 0 {
@@ -170,6 +167,12 @@ func (m *Manager) GetImageDescription(ctx context.Context, imageHash string, ima
 			return "", err
 		}
 		saved = image
+		if hash == "" {
+			hash = image.FileHash
+		}
+		if hash == image.FileHash && image.VLMProcessed && image.Description != "" {
+			return image.Description, nil
+		}
 	}
 	record, err := m.store.GetByHash(ctx, hash, ImageTypeImage)
 	if err != nil {

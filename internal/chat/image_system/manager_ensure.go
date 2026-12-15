@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,12 +44,16 @@ func (m *Manager) EnsureImageSaved(ctx context.Context, imageBytes []byte) (*Man
 		zap.L().Info("图片记录存在但文件缺失，准备重新保存图片文件", zap.String("hash", hash))
 	}
 
+	format, err := detectImageFormat(imageBytes)
+	if err != nil {
+		return nil, fmt.Errorf("读取图片格式失败: %w", err)
+	}
 	tmpPath := filepath.Join(m.dir, hash+".tmp")
 	if err := os.WriteFile(tmpPath, imageBytes, 0o644); err != nil {
 		return nil, fmt.Errorf("写入图片临时文件失败: %w", err)
 	}
-	image := &ManagedImage{FullPath: tmpPath, FileName: filepath.Base(tmpPath), ImageBytes: imageBytes, FileHash: hash}
-	if err := m.calculateHashFormat(image); err != nil {
+	image := &ManagedImage{FullPath: tmpPath, FileName: filepath.Base(tmpPath), ImageBytes: imageBytes, FileHash: hash, ImageFormat: format}
+	if err := m.renameToMatchFormat(image); err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
@@ -201,11 +206,16 @@ func sha256Hex(data []byte) string {
 }
 
 func sha256File(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	return sha256Hex(data), nil
+	defer file.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func shortHash(hash string) string {
