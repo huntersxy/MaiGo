@@ -239,15 +239,17 @@ func (g *GraphStore) ComputePageRankContext(ctx context.Context, personalization
 				currentSum += v
 			}
 		}
+		var delta float64
 		if currentSum < 1.0 {
 			diff := 1.0 - currentSum
 			for idx := range pNew {
 				pNew[idx] += diff * pOrig[idx]
+				delta += math.Abs(pNew[idx] - p[idx])
 			}
-		}
-		var delta float64
-		for idx := range pNew {
-			delta += math.Abs(pNew[idx] - p[idx])
+		} else {
+			for idx := range pNew {
+				delta += math.Abs(pNew[idx] - p[idx])
+			}
 		}
 		p, pNew = pNew, p
 		if delta < tol {

@@ -15,10 +15,12 @@ func (g *GraphStore) GetNeighbors(node string) []string {
 	if !ok || g.adjacency == nil {
 		return []string{}
 	}
-	indices := g.rowNeighborIndices(g.adjacency, idx, g.matrixFormat != SparseMatrixFormatCSR)
-	result := make([]string, 0, len(indices))
-	for _, col := range indices {
-		result = append(result, g.nodes[col])
+	entries := g.adjacency.rows[idx]
+	result := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if g.matrixFormat == SparseMatrixFormatCSR || entry.weight != 0 {
+			result = append(result, g.nodes[entry.col])
+		}
 	}
 	return result
 }
@@ -49,10 +51,10 @@ func (g *GraphStore) GetInNeighbors(node string) []string {
 	if g.adjacencyT == nil {
 		return []string{}
 	}
-	indices := g.rowNeighborIndices(g.adjacencyT, idx, false)
-	result := make([]string, 0, len(indices))
-	for _, row := range indices {
-		result = append(result, g.nodes[row])
+	entries := g.adjacencyT.rows[idx]
+	result := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, g.nodes[entry.col])
 	}
 	return result
 }

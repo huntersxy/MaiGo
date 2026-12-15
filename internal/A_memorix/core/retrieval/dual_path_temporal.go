@@ -124,9 +124,9 @@ func (r *DualPathRetriever) buildTimeMetaFromParagraph(paragraph map[string]any,
 }
 
 // matchesPersonEntities 判断段落实体列表中是否包含目标人物名
-func matchesPersonEntities(entities []map[string]any, target string) bool {
+func matchesPersonEntities(entities []string, target string) bool {
 	for _, entity := range entities {
-		name := strings.ToLower(strings.TrimSpace(stringFromMap(entity, "name")))
+		name := strings.ToLower(strings.TrimSpace(entity))
 		if strings.Contains(name, target) {
 			return true
 		}
@@ -153,7 +153,7 @@ func (r *DualPathRetriever) matchesEffectiveTime(paragraph map[string]any, tempo
 }
 
 // loadParagraphEntitiesForPerson 批量加载需要人物过滤校验的段落实体
-func (r *DualPathRetriever) loadParagraphEntitiesForPerson(paragraphs []map[string]any, temporal *TemporalQueryOptions) (string, map[string][]map[string]any) {
+func (r *DualPathRetriever) loadParagraphEntitiesForPerson(paragraphs []map[string]any, temporal *TemporalQueryOptions) (string, map[string][]string) {
 	if temporal == nil {
 		return "", nil
 	}
@@ -186,7 +186,7 @@ func (r *DualPathRetriever) loadParagraphEntitiesForPerson(paragraphs []map[stri
 	if len(hashes) == 0 {
 		return target, nil
 	}
-	entitiesByParagraph, err := r.metadataStore.GetParagraphEntitiesByHashes(hashes)
+	entitiesByParagraph, err := r.metadataStore.GetParagraphEntityNames(hashes)
 	if err != nil {
 		zap.L().Warn("批量查询段落实体失败", zap.Error(err))
 		return target, nil
@@ -195,7 +195,7 @@ func (r *DualPathRetriever) loadParagraphEntitiesForPerson(paragraphs []map[stri
 }
 
 // isTemporalMatchWithEntities 使用预加载的段落实体映射执行时序与人物匹配
-func (r *DualPathRetriever) isTemporalMatchWithEntities(paragraph map[string]any, temporal *TemporalQueryOptions, personTarget string, entitiesByParagraph map[string][]map[string]any) bool {
+func (r *DualPathRetriever) isTemporalMatchWithEntities(paragraph map[string]any, temporal *TemporalQueryOptions, personTarget string, entitiesByParagraph map[string][]string) bool {
 	if temporal == nil {
 		return true
 	}
@@ -232,7 +232,7 @@ func (r *DualPathRetriever) matchesPersonFilter(paragraphHash string, person str
 	if r.metadataStore == nil {
 		return false
 	}
-	entitiesByParagraph, err := r.metadataStore.GetParagraphEntitiesByHashes([]string{paragraphHash})
+	entitiesByParagraph, err := r.metadataStore.GetParagraphEntityNames([]string{paragraphHash})
 	if err != nil {
 		zap.L().Warn("查询段落实体失败", zap.String("hash", paragraphHash), zap.Error(err))
 		return false

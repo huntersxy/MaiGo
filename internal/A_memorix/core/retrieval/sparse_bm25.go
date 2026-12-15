@@ -5,13 +5,14 @@ package retrieval
 // 关闭时回收，避免与 MetadataStore 主连接互相影响
 
 import (
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -614,6 +615,31 @@ func (i *SparseBM25Index) searchRelationsLocked(query string, k int, allowedIDs 
 	return results
 }
 
+// 同分时先淘汰较晚扫描的行，保留 SQLite 返回顺序。
+type substringHit struct {
+	hash, content string
+	score         float64
+	ordinal       int
+}
+type substringHeap []substringHit
+
+func (h substringHeap) Len() int { return len(h) }
+func (h substringHeap) Less(i, j int) bool {
+	if h[i].score == h[j].score {
+		return h[i].ordinal > h[j].ordinal
+	}
+	return h[i].score < h[j].score
+}
+func (h substringHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *substringHeap) Push(v any)   { *h = append(*h, v.(substringHit)) }
+func (h *substringHeap) Pop() any {
+	n := len(*h) - 1
+	v := (*h)[n]
+	(*h)[n] = substringHit{}
+	*h = (*h)[:n]
+	return v
+}
+
 func (i *SparseBM25Index) fallbackSubstringSearch(tokens []string, limit int, allowedIDs []string) []storage.FTSSearchHit {
 	if len(tokens) == 0 {
 		return nil
@@ -666,45 +692,65 @@ func (i *SparseBM25Index) fallbackSubstringSearch(tokens []string, limit int, al
 		  ` + scopeClause + `
 		LIMIT ?
 	`
-	rows, err := i.store.Query(sqlText, params...)
-	if err != nil || len(rows) == 0 {
+	if limit <= 0 {
 		return nil
 	}
-	tokenCount := max(len(uniq), 1)
-	type scored struct {
-		hash    string
-		content string
-		score   float64
+	conn, err := i.store.ResolveConn(nil)
+	if err != nil {
+		return nil
 	}
-	graded := make([]scored, 0, len(rows))
-	for _, row := range rows {
-		content := stringFromMap(row, "content")
+	rows, err := conn.Query(sqlText, params...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	tokenCount := len(uniq)
+	var lengths [32]int
+	for j, token := range uniq {
+		lengths[j] = utf8.RuneCountInString(token)
+	}
+	graded := make(substringHeap, 0, min(limit, 256))
+	var hash, content string
+	for ordinal := 0; rows.Next(); ordinal++ {
+		if err := rows.Scan(&hash, &content); err != nil {
+			return nil
+		}
 		contentLow := strings.ToLower(content)
 		matched := 0
 		matchedLen := 0
-		for _, token := range uniq {
+		for j, token := range uniq {
 			if strings.Contains(contentLow, token) {
 				matched++
-				matchedLen += len([]rune(token))
+				matchedLen += lengths[j]
 			}
 		}
 		if matched == 0 {
 			continue
 		}
 		coverage := float64(matched) / float64(tokenCount)
-		lengthBonus := float64(matchedLen) / float64(max(len([]rune(contentLow)), 1))
-		if i.config.MaxDocLen > 0 {
-			content = truncateRunes(content, i.config.MaxDocLen)
+		lengthBonus := float64(matchedLen) / float64(max(utf8.RuneCountInString(contentLow), 1))
+		score := coverage*0.8 + lengthBonus*0.2
+		if len(graded) == limit && score <= graded[0].score {
+			continue
 		}
-		graded = append(graded, scored{hash: stringFromMap(row, "hash"), content: content, score: coverage*0.8 + lengthBonus*0.2})
+		hit := substringHit{hash: hash, content: content, score: score, ordinal: ordinal}
+		if len(graded) < limit {
+			heap.Push(&graded, hit)
+		} else {
+			graded[0] = hit
+			heap.Fix(&graded, 0)
+		}
 	}
-	sort.SliceStable(graded, func(a, b int) bool { return graded[a].score > graded[b].score })
-	if len(graded) > limit {
-		graded = graded[:limit]
+	if rows.Err() != nil {
+		return nil
 	}
-	out := make([]storage.FTSSearchHit, 0, len(graded))
-	for _, item := range graded {
-		out = append(out, storage.FTSSearchHit{Hash: item.hash, Content: item.content, BM25Score: -item.score, FallbackScore: item.score})
+	out := make([]storage.FTSSearchHit, len(graded))
+	for len(graded) > 0 {
+		item := heap.Pop(&graded).(substringHit)
+		if i.config.MaxDocLen > 0 {
+			item.content = truncateRunes(item.content, i.config.MaxDocLen)
+		}
+		out[len(graded)] = storage.FTSSearchHit{Hash: item.hash, Content: item.content, BM25Score: -item.score, FallbackScore: item.score}
 	}
 	return out
 }
@@ -841,9 +887,11 @@ func stringFromMap(row map[string]any, key string) string {
 }
 
 func truncateRunes(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
+	for offset := range text {
+		if limit == 0 {
+			return strings.Clone(text[:offset])
+		}
+		limit--
 	}
-	return string(runes[:limit])
+	return text
 }

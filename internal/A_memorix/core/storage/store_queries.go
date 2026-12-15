@@ -390,6 +390,46 @@ func (s *Store) GetParagraphEntities(paragraphHash string) ([]map[string]any, er
 		WHERE pe.paragraph_hash = ?`, paragraphHash)
 }
 
+// GetParagraphEntityNames 按段落批量读取实体名，保留同名实体的出现次数。
+func (s *Store) GetParagraphEntityNames(hashes []string) (map[string][]string, error) {
+	ids := normalizeHashSequence(hashes)
+	grouped := make(map[string][]string, len(ids))
+	if len(ids) == 0 {
+		return grouped, nil
+	}
+	c, err := s.ResolveConn(nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, batch := range iterSQLBatches(ids, 900) {
+		query := fmt.Sprintf(`SELECT pe.paragraph_hash, e.name FROM paragraph_entities pe
+ JOIN entities e ON e.hash = pe.entity_hash WHERE pe.paragraph_hash IN (%s)`, sqlPlaceholders(len(batch)))
+		rows, err := c.Query(query, stringArgs(batch)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var hash string
+			var name sql.NullString
+			if err := rows.Scan(&hash, &name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			hash = strings.TrimSpace(hash)
+			if hash != "" {
+				grouped[hash] = append(grouped[hash], name.String)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return grouped, nil
+}
+
 // GetParagraphEntitiesByHashes 批量获取段落实体映射
 func (s *Store) GetParagraphEntitiesByHashes(paragraphHashes []string) (map[string][]map[string]any, error) {
 	normalized := normalizeHashSequence(paragraphHashes)
