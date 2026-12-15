@@ -35,13 +35,13 @@ func (r *ImageMemoryRuntime) ExportVectors(assetIDs []string) ([]byte, error) {
 
 // ImportVectors 对齐 Python import_vectors，导入记忆包图片向量
 func (r *ImageMemoryRuntime) ImportVectors(ctx context.Context, payload []byte, assetMap map[string]string, fingerprint map[string]any) (int, error) {
-	status, err := r.EnsureEmbeddingSpace(ctx)
-	if err != nil {
+	if err := r.ensureEmbeddingSpace(ctx); err != nil {
 		return 0, err
 	}
-	store := r.VectorStore()
-	currentFingerprint := r.Fingerprint()
-	if rowString(status, "status") != "ready" || fingerprint == nil || !fingerprintEqual(fingerprint, currentFingerprint) || store == nil {
+	snapshot := r.snapshot()
+	store := snapshot.vectorStore
+	currentFingerprint := snapshot.fingerprint
+	if snapshot.status != "ready" || fingerprint == nil || !fingerprintEqual(fingerprint, currentFingerprint) || store == nil {
 		return 0, nil
 	}
 	arrays, err := decodeImageVectorsNPZ(payload)

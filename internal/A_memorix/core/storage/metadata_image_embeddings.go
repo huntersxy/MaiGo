@@ -111,7 +111,35 @@ func (s *Store) EnqueueImageEmbeddingJob(assetID, fingerprintHash string, genera
 // EnqueueUnindexedImageAssets 为尚未建立向量的活跃资产入队，对齐 Python enqueue_unindexed_image_assets
 func (s *Store) EnqueueUnindexedImageAssets(fingerprintHash string, generation int64, limit int) (int, error) {
 	count := 0
+	limit = imageAtLeastOne(limit)
 	err := s.Transaction(true, func(tx *Tx) error {
+		// TEMP 表随物理连接销毁。data_version 覆盖其他连接提交，total_changes 覆盖本连接写入。
+		var version int64
+		if err := tx.QueryRow("PRAGMA main.data_version").Scan(&version); err != nil {
+			return err
+		}
+		var exists int
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM temp.sqlite_master WHERE name='image_enqueue_scan')").Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			if _, err := tx.Exec(`CREATE TEMP TABLE image_enqueue_scan (
+				id INTEGER PRIMARY KEY, fingerprint TEXT, generation INTEGER, batch_size INTEGER,
+				version INTEGER, writes INTEGER, matched INTEGER
+			) WITHOUT ROWID`); err != nil {
+				return err
+			}
+		} else {
+			err := tx.QueryRow(`SELECT matched FROM temp.image_enqueue_scan
+				WHERE id=1 AND fingerprint=? AND generation=? AND batch_size=?
+				AND version=? AND writes=total_changes()`, fingerprintHash, generation, limit, version).Scan(&count)
+			if err == nil {
+				return nil
+			}
+			if !isNoRows(err) {
+				return err
+			}
+		}
 		rows, err := imageQueryDicts(tx, `
 			SELECT asset.asset_id
 			FROM image_assets AS asset
@@ -126,7 +154,7 @@ func (s *Store) EnqueueUnindexedImageAssets(fingerprintHash string, generation i
 					AND embedding.fingerprint_hash=? AND embedding.status='ready'
 			  )
 			LIMIT ?
-		`, fingerprintHash, imageAtLeastOne(limit))
+		`, fingerprintHash, limit)
 		if err != nil {
 			return err
 		}
@@ -137,6 +165,12 @@ func (s *Store) EnqueueUnindexedImageAssets(fingerprintHash string, generation i
 			}
 		}
 		count = len(rows)
+		// 只记完整扫描。写入标记本身也计入 total_changes。
+		if count < limit {
+			_, err = tx.Exec(`INSERT OR REPLACE INTO temp.image_enqueue_scan
+				VALUES(1,?,?,?,?,total_changes()+1,?)`, fingerprintHash, generation, limit, version, count)
+			return err
+		}
 		return nil
 	})
 	if err != nil {

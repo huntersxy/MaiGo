@@ -200,8 +200,7 @@ func (r *Runtime) backgroundTaskDeps() services.BackgroundTaskDeps {
 			if r.imageRuntime == nil {
 				return nil
 			}
-			_, err := r.imageRuntime.ProcessJobsOnce(ctx)
-			return err
+			return r.imageRuntime.PollJobs(ctx)
 		},
 		HasLegacyVectorView: func() bool { return r.legacyVectorView != nil },
 		CopyLegacyVectorsOnce: func(ctx context.Context, batchSize int) (map[string]any, error) {
