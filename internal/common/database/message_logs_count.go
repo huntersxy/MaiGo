@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // CountMessagesBySessionID 统计会话内消息数，对齐 count_messages(session_id=..., end_time=...)
@@ -29,6 +31,24 @@ func (m *Manager) CountMessagesBySessionID(ctx context.Context, sessionID string
 	return count, nil
 }
 
+// WhereMessageID 分别匹配外部 ID 和可选的数字 ID。外层按主键取行，同一消息只返回一次。
+func WhereMessageID(q *gorm.DB, sessionID, externalID string, numeric *int64) *gorm.DB {
+	if numeric == nil {
+		if sessionID != "" {
+			q = q.Where("session_id = ?", sessionID)
+		}
+		return q.Where("external_message_id = ?", externalID)
+	}
+	if sessionID == "" {
+		return q.Where("(message_id = ? OR external_message_id = ?)", *numeric, externalID)
+	}
+	return q.Where(`id IN (
+        SELECT id FROM mai_messages WHERE session_id = ? AND message_id = ?
+        UNION ALL
+        SELECT id FROM mai_messages WHERE session_id = ? AND external_message_id = ?
+    )`, sessionID, *numeric, sessionID, externalID)
+}
+
 // FindMessageBySessionIDAndMessageID 按会话与消息 ID 回查单条消息，对齐 find_messages(limit=1)
 // limit_mode 默认 latest，因此取时间最新的一条；外部 ID 与 OneBot 数字 ID 都参与匹配
 func (m *Manager) FindMessageBySessionIDAndMessageID(ctx context.Context, sessionID string, messageID string) (*MessageLog, error) {
@@ -38,14 +58,12 @@ func (m *Manager) FindMessageBySessionIDAndMessageID(ctx context.Context, sessio
 		return nil, nil
 	}
 	var rows []MessageLog
-	query := m.db.WithContext(ctx).
-		Where("session_id=?", sessionID).
-		Where(NoticeExternalMessageIDPredicate("external_message_id"))
+	query := m.db.WithContext(ctx).Where(NoticeExternalMessageIDPredicate("external_message_id"))
+	var numeric *int64
 	if parsed, err := strconv.ParseInt(messageID, 10, 64); err == nil && strconv.FormatInt(parsed, 10) == messageID {
-		query = query.Where("(external_message_id = ? OR message_id = ?)", messageID, parsed)
-	} else {
-		query = query.Where("external_message_id = ?", messageID)
+		numeric = &parsed
 	}
+	query = WhereMessageID(query, sessionID, messageID, numeric)
 	if err := query.Order("timestamp DESC, id DESC").Limit(1).Find(&rows).Error; err != nil {
 		return nil, err
 	}

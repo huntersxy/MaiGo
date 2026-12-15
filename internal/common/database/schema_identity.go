@@ -7,8 +7,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// EnsurePlatformIdentitySchema 为既有 v17 数据库补齐多平台身份字段与热路径索引。
-// 函数只做幂等 ADD COLUMN 与 CREATE INDEX IF NOT EXISTS，兼容旧库原地升级。
+// EnsurePlatformIdentitySchema 补齐多平台身份字段与消息查询索引。
 func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("数据库未初始化")
@@ -36,32 +35,36 @@ func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 		}
 		indexes := []string{
 			"CREATE INDEX IF NOT EXISTS idx_message_logs_platform_identity ON mai_messages(platform,account_id,external_target_id)",
-			"CREATE INDEX IF NOT EXISTS idx_message_logs_external_message ON mai_messages(platform,external_message_id)",
-			"CREATE INDEX IF NOT EXISTS idx_mai_messages_external_id ON mai_messages(external_message_id) WHERE external_message_id <> ''",
 			"CREATE INDEX IF NOT EXISTS idx_mai_messages_scope_user_time ON mai_messages(conversation_kind, target_id, user_id, timestamp)",
 			"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_msg_id ON mai_messages(session_id, message_id)",
 		}
-		if isSQLite {
+		if !isSQLite {
 			indexes = append(indexes,
+				"CREATE INDEX IF NOT EXISTS idx_message_logs_external_message ON mai_messages(platform,external_message_id)",
+				"CREATE INDEX IF NOT EXISTS idx_mai_messages_external_id ON mai_messages(external_message_id) WHERE external_message_id <> ''",
+			)
+		} else {
+			// 会话按时间和主键倒序读，计数时直接在索引内排除通知。
+			indexes = append(indexes,
+				"CREATE INDEX IF NOT EXISTS ix_message_logs_platform_external_message_id ON mai_messages(platform,external_message_id)",
 				"CREATE INDEX IF NOT EXISTS idx_mai_messages_norm_ts ON mai_messages(replace(substr(COALESCE(timestamp, ''), 1, 19), 'T', ' '))",
 			)
 			if db.Migrator().HasColumn("mai_messages", "received_at") {
 				indexes = append(indexes,
+					"CREATE INDEX IF NOT EXISTS ix_message_logs_received_at ON mai_messages(received_at)",
+					"DROP INDEX IF EXISTS idx_mai_messages_received_at",
 					"CREATE INDEX IF NOT EXISTS idx_mai_messages_norm_recv_ts ON mai_messages(replace(substr(COALESCE(received_at, timestamp, ''), 1, 19), 'T', ' '))",
 					"CREATE INDEX IF NOT EXISTS idx_mai_messages_reply_to ON mai_messages(reply_to) WHERE reply_to IS NOT NULL",
 					"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_received_at ON mai_messages(session_id, received_at) WHERE received_at IS NOT NULL",
 				)
 			}
-			// 旧库的 (session_id, timestamp DESC) 不会被 IF NOT EXISTS 覆盖，含 DESC 时才删掉重建
-			var sessionTimeSQL string
-			if err := db.Raw("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type='index' AND name='idx_mai_messages_session_time'").Scan(&sessionTimeSQL).Error; err != nil {
-				return fmt.Errorf("读取 mai_messages 会话时间索引失败: %w", err)
-			}
-			if strings.Contains(strings.ToUpper(sessionTimeSQL), "DESC") {
-				if err := db.Exec("DROP INDEX idx_mai_messages_session_time").Error; err != nil {
-					return fmt.Errorf("重建 mai_messages 会话时间索引失败: %w", err)
-				}
-			}
+			indexes = append(indexes,
+				"DROP INDEX IF EXISTS idx_message_logs_external_message",
+				"CREATE INDEX IF NOT EXISTS idx_mai_messages_external_lookup ON mai_messages(external_message_id,session_id)",
+				"DROP INDEX IF EXISTS idx_mai_messages_external_id",
+				"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_timeline ON mai_messages(session_id,timestamp,id,external_message_id)",
+				"DROP INDEX IF EXISTS idx_mai_messages_session_time",
+			)
 		}
 		for _, statement := range indexes {
 			if err := db.Exec(statement).Error; err != nil {

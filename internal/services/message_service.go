@@ -80,6 +80,13 @@ func messageTimeRange(query MessageQuery) (time.Time, time.Time, bool) {
 	return *query.StartTime, *query.EndTime, true
 }
 
+func filterMessageID(q *gorm.DB, sessionID, target string) *gorm.DB {
+	if numeric, err := strconv.ParseInt(target, 10, 64); err == nil {
+		return memory.WhereMessageID(q, sessionID, target, &numeric)
+	}
+	return memory.WhereMessageID(q, sessionID, target, nil)
+}
+
 func (s *MessageService) queryMessages(ctx context.Context, query MessageQuery) ([]memory.MessageLog, error) {
 	if query.Limit < 0 {
 		return nil, errors.New("limit 不能为负数")
@@ -103,17 +110,11 @@ func (s *MessageService) queryMessages(ctx context.Context, query MessageQuery) 
 	if query.BeforeTime != nil {
 		tx = tx.Where("timestamp < ?", *query.BeforeTime)
 	}
-	if strings.TrimSpace(query.SessionID) != "" {
-		tx = tx.Where("session_id = ?", strings.TrimSpace(query.SessionID))
-	}
-	if strings.TrimSpace(query.MessageID) != "" {
-		target := strings.TrimSpace(query.MessageID)
-		if numeric, err := strconv.ParseInt(target, 10, 64); err == nil {
-			// 显式括号避免 OR 与通知过滤谓词的 AND 优先级被 GORM 直接拼接后破坏
-			tx = tx.Where("(message_id = ? OR external_message_id = ?)", numeric, target)
-		} else {
-			tx = tx.Where("external_message_id = ?", target)
-		}
+	sessionID := strings.TrimSpace(query.SessionID)
+	if target := strings.TrimSpace(query.MessageID); target != "" {
+		tx = filterMessageID(tx, sessionID, target)
+	} else if sessionID != "" {
+		tx = tx.Where("session_id = ?", sessionID)
 	}
 	if query.FilterBot {
 		if selfID := s.currentSelfID(); selfID != 0 {
@@ -183,13 +184,12 @@ func (s *MessageService) ListMessagesByID(ctx context.Context, platform, session
 	if err != nil {
 		return nil, err
 	}
-	tx := db.WithContext(ctx).Model(&memory.MessageLog{}).
-		Where("platform = ? AND session_id = ?", strings.TrimSpace(platform), strings.TrimSpace(sessionID))
-	if numeric, err := strconv.ParseInt(target, 10, 64); err == nil {
-		tx = tx.Where("(message_id = ? OR external_message_id = ?)", numeric, target)
-	} else {
-		tx = tx.Where("external_message_id = ?", target)
+	session := strings.TrimSpace(sessionID)
+	tx := db.WithContext(ctx).Model(&memory.MessageLog{}).Where("platform = ?", strings.TrimSpace(platform))
+	if session == "" {
+		tx = tx.Where("session_id = ?", session)
 	}
+	tx = filterMessageID(tx, session, target)
 	var rows []memory.MessageLog
 	if err := tx.Order("id asc").Limit(2).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("查询引用消息失败: %w", err)
