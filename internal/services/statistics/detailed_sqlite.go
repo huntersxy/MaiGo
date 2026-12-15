@@ -246,15 +246,15 @@ func (p *sqliteDetailedProvider) MessageChatsSince(ctx context.Context, start ti
 		LEFT JOIN conversation_targets ct
 			ON ct.conversation_kind = ml.conversation_kind AND ct.target_id = ml.target_id
 		WHERE ` + sqliteTimeCompare("ml.received_at, ml.timestamp") + ` >= ?
-	), aggregated AS (
-		SELECT chat_id, COUNT(*) AS message_count, MAX(statistics_time) AS latest_timestamp
-		FROM scoped GROUP BY chat_id
+	), ranked AS (
+		SELECT chat_id, chat_name,
+			COUNT(*) OVER (PARTITION BY chat_id) AS message_count,
+			MAX(statistics_time) OVER (PARTITION BY chat_id) AS latest_timestamp,
+			ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY statistics_time DESC, id DESC) AS rn
+		FROM scoped
 	)
-	SELECT a.chat_id,
-		(SELECT s2.chat_name FROM scoped s2 WHERE s2.chat_id = a.chat_id
-			ORDER BY s2.statistics_time DESC, s2.id DESC LIMIT 1) AS chat_name,
-		a.message_count, ` + sqliteTimestampExpression("a.latest_timestamp") + ` AS latest_timestamp
-	FROM aggregated a ORDER BY a.chat_id`
+	SELECT chat_id, chat_name, message_count, ` + sqliteTimestampExpression("latest_timestamp") + ` AS latest_timestamp
+	FROM ranked WHERE rn = 1 ORDER BY chat_id`
 	var rows []struct {
 		ChatID          string
 		ChatName        string
