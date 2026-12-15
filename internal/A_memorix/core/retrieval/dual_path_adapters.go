@@ -59,7 +59,7 @@ type DualPathMetadataStore interface {
 	GetParagraphsByRelation(relationHash string) ([]map[string]any, error)
 	GetParagraphsByRelationHashes(relationHashes []string) (map[string][]map[string]any, error)
 	GetParagraphHashesByRelationHashes(relationHashes []string) (map[string][]string, error)
-	GetParagraphEntitiesByHashes(paragraphHashes []string) (map[string][]map[string]any, error)
+	GetParagraphEntityNames(paragraphHashes []string) (map[string][]string, error)
 	GetParagraphsByEntityHashes(entityHashes []string) (map[string][]map[string]any, error)
 	GetParagraphHashesByEntityHashes(entityHashes []string) (map[string][]string, error)
 	QueryParagraphsTemporal(startTS *float64, endTS *float64, person string, source string, limit int, allowCreatedFallback bool, allowedHashes []string) ([]map[string]any, error)

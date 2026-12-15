@@ -32,7 +32,7 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 		timeoutSeconds = 1.5
 	}
 	timeoutSeconds = math.Max(0.1, timeoutSeconds)
-	pprScores, err := r.getCachedPPRScores(ctx, entities, time.Duration(timeoutSeconds*float64(time.Second)))
+	pprScoresByName, err := r.getCachedPPRScores(ctx, entities, time.Duration(timeoutSeconds*float64(time.Second)))
 	if err != nil {
 		if errors.Is(err, errPPRTimeout) {
 			zap.L().Warn(fmt.Sprintf("metric.ppr_timeout_skip_count=1 timeout_s=%v entities=%d", timeoutSeconds, len(entities)))
@@ -42,17 +42,13 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 		return results
 	}
 
-	pprScoresByName := make(map[string]float64, len(pprScores))
-	for name, score := range pprScores {
-		pprScoresByName[strings.ToLower(strings.TrimSpace(name))] = score
-	}
 	paragraphHashes := make([]string, 0, len(results))
 	for _, item := range results {
 		if item.ResultType == "paragraph" {
 			paragraphHashes = append(paragraphHashes, item.HashValue)
 		}
 	}
-	paragraphEntityMap, entityErr := r.metadataStore.GetParagraphEntitiesByHashes(paragraphHashes)
+	paragraphEntityMap, entityErr := r.metadataStore.GetParagraphEntityNames(paragraphHashes)
 	if entityErr != nil {
 		zap.L().Warn(fmt.Sprintf("PPR 重排序读取段落实体失败，回退原排序: %v", entityErr))
 		return results
@@ -65,28 +61,29 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 		if len(paraEntities) == 0 {
 			continue
 		}
-		entityScores := []float64{}
+		var best, second float64
+		count := 0
 		for _, entity := range paraEntities {
-			entityName := strings.ToLower(strings.TrimSpace(stringFromMap(entity, "name")))
-			if score, exists := pprScoresByName[entityName]; exists {
-				entityScores = append(entityScores, score)
+			score, ok := pprScoresByName[strings.ToLower(strings.TrimSpace(entity))]
+			if !ok {
+				continue
+			}
+			if count == 0 || score > best {
+				second, best = best, score
+			} else if count == 1 || score > second {
+				second = score
+			}
+			if count < 2 {
+				count++
 			}
 		}
-		if len(entityScores) == 0 {
+		if count == 0 {
 			continue
 		}
-		sort.SliceStable(entityScores, func(left, right int) bool { return entityScores[left] > entityScores[right] })
-		focusScores := entityScores
-		if len(focusScores) > 2 {
-			focusScores = focusScores[:2]
-		}
-		sum := 0.0
-		for _, score := range focusScores {
-			sum += score
-		}
-		pprSignal := sum / float64(len(focusScores))
+		pprSignal := best
 		boostWeight := 0.06
-		if len(focusScores) >= 2 {
+		if count == 2 {
+			pprSignal = (best + second) / 2
 			boostWeight = 0.12
 		}
 		boost := pprSignal * boostWeight
@@ -94,7 +91,7 @@ func (r *DualPathRetriever) rerankWithPPR(ctx context.Context, results []Retriev
 			results[index].Metadata = map[string]any{}
 		}
 		results[index].Metadata["ppr_signal"] = dualPathRoundTo(pprSignal, 4)
-		results[index].Metadata["ppr_focus_entity_count"] = len(focusScores)
+		results[index].Metadata["ppr_focus_entity_count"] = count
 		results[index].Metadata["ppr_boost"] = dualPathRoundTo(boost, 4)
 		results[index].Score += boost
 	}
@@ -143,8 +140,13 @@ func (r *DualPathRetriever) getCachedPPRScores(parent context.Context, entities 
 		if result.Err != nil {
 			return nil, result.Err
 		}
-		r.storePPRCacheEntry(key, result.Scores)
-		return result.Scores, nil
+		// 缓存与重排共享只读的实体名索引。
+		byName := make(map[string]float64, len(result.Scores))
+		for name, score := range result.Scores {
+			byName[strings.ToLower(strings.TrimSpace(name))] = score
+		}
+		r.storePPRCacheEntry(key, byName)
+		return byName, nil
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
@@ -194,11 +196,7 @@ func (r *DualPathRetriever) loadPPRCache(key pprCacheKey) (map[string]float64, b
 func (r *DualPathRetriever) storePPRCacheEntry(key pprCacheKey, scores map[string]float64) {
 	r.pprCacheMu.Lock()
 	defer r.pprCacheMu.Unlock()
-	copied := make(map[string]float64, len(scores))
-	for name, score := range scores {
-		copied[name] = score
-	}
-	weight := pprCacheEntryWeight(key, copied)
+	weight := pprCacheEntryWeight(key, scores)
 	if weight > r.pprCacheMaxBytes {
 		return
 	}
@@ -224,7 +222,7 @@ func (r *DualPathRetriever) storePPRCacheEntry(key pprCacheKey, scores map[strin
 	}
 	r.pprCache[key] = pprCacheEntry{
 		ExpiresAt: time.Now().Add(time.Duration(r.pprCacheTTLSeconds * float64(time.Second))),
-		Scores:    copied,
+		Scores:    scores,
 		Weight:    weight,
 	}
 	r.pprCacheBytes += weight
@@ -323,17 +321,24 @@ func (r *DualPathRetriever) collectLocalPPRNodes(ctx context.Context, seeds map[
 		if current.Depth >= maxHops {
 			continue
 		}
-		neighbors := append([]string{}, r.graphStore.GetNeighbors(current.Node)...)
-		neighbors = append(neighbors, r.graphStore.GetInNeighbors(current.Node)...)
-		for i, neighbor := range neighbors {
-			if i&255 == 0 && ctx.Err() != nil {
-				return nil
+		for direction := 0; direction < 2 && len(seen)+len(queue) < maxNodes; direction++ {
+			var neighbors []string
+			if direction == 0 {
+				neighbors = r.graphStore.GetNeighbors(current.Node)
+			} else {
+				neighbors = r.graphStore.GetInNeighbors(current.Node)
 			}
-			if _, exists := seen[neighbor]; exists {
-				continue
-			}
-			if len(seen)+len(queue) < maxNodes {
+			for i, neighbor := range neighbors {
+				if i&255 == 0 && ctx.Err() != nil {
+					return nil
+				}
+				if _, exists := seen[neighbor]; exists {
+					continue
+				}
 				queue = append(queue, queueNode{Node: neighbor, Depth: current.Depth + 1})
+				if len(seen)+len(queue) >= maxNodes {
+					break
+				}
 			}
 		}
 	}
