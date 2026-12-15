@@ -53,7 +53,7 @@ func (s *DeleteAdminService) restoreDeletedRelations(ctx context.Context, hashes
 	restoreJobs := []storage.CleanupJobSpec{}
 	operationResult := map[string]any{}
 
-	txErr := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr := s.writeTransaction(func(s *DeleteAdminService, tx *storage.Tx) error {
 		for _, hashValue := range tokensList {
 			deletedRow, err := s.Meta().GetDeletedRelation(hashValue)
 			if err != nil || deletedRow == nil {
@@ -220,7 +220,7 @@ func (s *DeleteAdminService) restoreDeleteOperation(ctx context.Context, operati
 	sources := []string{}
 	restoreJobs := []storage.CleanupJobSpec{}
 	var txErr error
-	txErr = s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	txErr = s.writeTransaction(func(s *DeleteAdminService, tx *storage.Tx) error {
 		if _, err := s.Meta().CancelDeleteCleanupJobs(operationID, tx.Conn()); err != nil {
 			return err
 		}

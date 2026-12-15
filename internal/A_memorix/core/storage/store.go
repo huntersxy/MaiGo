@@ -183,6 +183,13 @@ func (s *Store) Conn() (*Conn, error) {
 	return manager.Conn()
 }
 
+// InTransaction 返回仅在当前事务回调内使用的视图。嵌套事务复用同一连接上的保存点。
+func (s *Store) InTransaction(tx *Tx) *Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return &Store{dataDir: s.dataDir, dbName: s.dbName, dbPath: s.dbPath, segmenter: s.segmenter, override: tx.Conn()}
+}
+
 // SetConnOverride 注入外部连接，对齐 Python _conn setter（测试与迁移工具使用）
 func (s *Store) SetConnOverride(c *Conn) {
 	s.mu.Lock()

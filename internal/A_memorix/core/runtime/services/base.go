@@ -76,6 +76,12 @@ func (b *Base) Meta() Metadata {
 	return b.meta
 }
 
+// 事务视图按调用隔离，共享服务仍使用连接池。
+func (b Base) forTransaction(tx *storage.Tx) *Base {
+	b.meta = b.meta.ForTransaction(tx)
+	return &b
+}
+
 // Graph 返回图存储端口
 func (b *Base) Graph() GraphStore {
 	if b == nil {
@@ -134,6 +140,7 @@ func (b *Base) LoggerWarn(message string, args ...any) {
 // Metadata 是管理服务依赖的元数据存储端口，签名与 storage.Store 保持一致
 // 只声明服务层实际调用的方法，便于测试用真实 SQLite 存储或精简替身
 type Metadata interface {
+	ForTransaction(tx *storage.Tx) Metadata
 	DataDir() string
 	Query(sql string, params ...any) ([]map[string]any, error)
 	Transaction(immediate bool, fn func(tx *storage.Tx) error) error

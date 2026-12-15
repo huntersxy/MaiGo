@@ -82,6 +82,13 @@ func NewGraphAdminService(options GraphAdminOptions) *GraphAdminService {
 	return service
 }
 
+func (s GraphAdminService) writeTransaction(fn func(*GraphAdminService, *storage.Tx) error) error {
+	return s.Meta().Transaction(true, func(tx *storage.Tx) error {
+		s.Base = s.Base.forTransaction(tx)
+		return fn(&s, tx)
+	})
+}
+
 // MemoryGraphAdmin 对齐 memory_graph_admin
 func (s *GraphAdminService) MemoryGraphAdmin(ctx context.Context, action string, payload map[string]any) (any, error) {
 	if payload == nil {
@@ -147,7 +154,7 @@ func (s *GraphAdminService) createNode(ctx context.Context, payload map[string]a
 	created := false
 	revived := false
 	var operation map[string]any
-	err := s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	err := s.writeTransaction(func(s *GraphAdminService, tx *storage.Tx) error {
 		existing, err := s.Meta().GetEntity(entityHash)
 		if err != nil {
 			return err
@@ -278,7 +285,7 @@ func (s *GraphAdminService) createEdge(ctx context.Context, payload map[string]a
 	relationHash := ""
 	queued := 0
 	var operation map[string]any
-	err = s.Meta().Transaction(true, func(tx *storage.Tx) error {
+	err = s.writeTransaction(func(s *GraphAdminService, tx *storage.Tx) error {
 		existing, err := s.Meta().GetRelation(expectedHash, true)
 		if err != nil {
 			return err

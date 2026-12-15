@@ -1,7 +1,6 @@
 package native
 
 // 服务层端口适配，对齐 services.Base 期望的 Metadata / GraphStore 契约
-// 只处理与 storage 类型签名不一致的两个方法，其余方法由内嵌指针提升
 
 import (
 	"MaiGo/internal/A_memorix/core/runtime/services"
@@ -11,6 +10,10 @@ import (
 // metadataPort 把元数据存储适配为 services.Metadata
 type metadataPort struct {
 	*storage.Store
+}
+
+func (p metadataPort) ForTransaction(tx *storage.Tx) services.Metadata {
+	return metadataPort{Store: p.Store.InTransaction(tx)}
 }
 
 // RebuildRelationHashAliases 把 storage 内部结果类型收敛为 any
