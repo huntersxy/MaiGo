@@ -583,7 +583,7 @@ func (s *Supervisor) spawn(ctx context.Context, instance *SupervisedBot) error {
 	command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
 	command.Dir = bot.Directory
 	command.Env = s.environment(instance, endpoint)
-	logFile, err := os.OpenFile(instance.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
+	logFile, err := openWorkerLog(instance.LogPath())
 	if err != nil {
 		releaseEndpoint(listener)
 		return blocker(err.Error())
