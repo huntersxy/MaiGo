@@ -59,7 +59,7 @@ var (
 		limit int
 	}
 	snapshotFilePattern = regexp.MustCompile("[^A-Za-z0-9._-]+")
-	snapshotTrimMu      sync.Mutex
+	snapshotTrimMu      sync.RWMutex
 )
 
 // ConfigureRequestSnapshots 配置快照根目录与保留数；limit <= 0 时使用 128
@@ -159,12 +159,16 @@ func captureRequestSnapshot(spec requestSnapshotSpec) error {
 	// 同一逻辑请求的后续尝试只追加事件，不再生成第二个快照
 	if recorder := spec.Recorder; recorder != nil {
 		if existing := recorder.SnapshotPath(); existing != "" {
-			if _, statErr := os.Stat(existing); statErr == nil {
+			snapshotTrimMu.RLock()
+			_, statErr := os.Stat(existing)
+			if statErr == nil {
+				defer snapshotTrimMu.RUnlock()
 				if eventErr := appendRequestSnapshotEvent(existing, spec); eventErr != nil {
 					zap.L().Warn("追加 LLM 失败请求事件失败", zap.Error(eventErr))
 				}
 				return attachRequestSnapshot(spec.Error, existing)
 			}
+			snapshotTrimMu.RUnlock()
 		}
 	}
 	path, err := saveRequestSnapshot(spec)
@@ -235,20 +239,30 @@ func saveRequestSnapshot(spec requestSnapshotSpec) (string, error) {
 	fileName := now.Format("20060102_150405.000000") + "_" + requestID + ".json"
 	path := filepath.Join(sessionDir, fileName)
 
-	assets := &snapshotAssetCollector{dir: filepath.Join(sessionDir, "assets")}
-	payload := buildRequestSnapshotPayload(spec, requestID, now, path, assets)
-	encoded, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("序列化失败请求快照失败: %w", err)
-	}
-	if err := fileio.WriteColdFile(path, encoded); err != nil {
-		return "", fmt.Errorf("写入失败请求快照失败: %w", err)
+	if err := publishRequestSnapshot(spec, requestID, now, path); err != nil {
+		return "", err
 	}
 	if spec.Recorder != nil {
 		spec.Recorder.SetSnapshotPath(path)
 	}
 	trimRequestSnapshots(root, requestSnapshotLimit(), path)
 	return path, nil
+}
+
+// 发布期间禁止清理，避免复用的资源在 JSON 落盘前被回收。
+func publishRequestSnapshot(spec requestSnapshotSpec, requestID string, now time.Time, path string) error {
+	snapshotTrimMu.RLock()
+	defer snapshotTrimMu.RUnlock()
+	assets := &snapshotAssetCollector{dir: filepath.Join(filepath.Dir(path), "assets")}
+	payload := buildRequestSnapshotPayload(spec, requestID, now, path, assets)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("序列化失败请求快照失败: %w", err)
+	}
+	if err := fileio.WriteColdFile(path, encoded); err != nil {
+		return fmt.Errorf("写入失败请求快照失败: %w", err)
+	}
+	return nil
 }
 
 func snapshotAttemptPayload(spec requestSnapshotSpec, started time.Time, ordinal int) map[string]any {
@@ -742,14 +756,14 @@ func (c *snapshotAssetCollector) writeImage(data, mimeType string) (string, stri
 func decodeSnapshotBase64(data string) ([]byte, error) {
 	trimmed := strings.TrimSpace(data)
 	trimmed = strings.TrimPrefix(trimmed, "base64,")
+	if len(trimmed)%4 != 0 && !strings.ContainsAny(trimmed, "\r\n=") {
+		return base64.RawStdEncoding.DecodeString(trimmed)
+	}
 	decoded, err := base64.StdEncoding.DecodeString(trimmed)
-	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(trimmed)
+	if err != nil && strings.ContainsAny(trimmed, "\r\n") {
+		return base64.RawStdEncoding.DecodeString(trimmed)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return decoded, nil
+	return decoded, err
 }
 
 func snapshotImageExtension(mimeType string) string {
@@ -787,17 +801,29 @@ func trimRequestSnapshots(root string, limit int, keep string) {
 		modTime time.Time
 	}
 	var entries []entry
-	_ = filepath.WalkDir(root, func(path string, dirEntry os.DirEntry, err error) error {
-		if err != nil || dirEntry == nil || dirEntry.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".json") {
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && filepath.Dir(path) != filepath.Clean(root) && d.Name() == "assets" {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		info, infoErr := dirEntry.Info()
-		if infoErr != nil {
+		if !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".json") {
 			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
 		}
 		entries = append(entries, entry{path: path, modTime: info.ModTime()})
 		return nil
 	})
+	if err != nil {
+		return
+	}
 	if len(entries) <= limit {
 		return
 	}
@@ -807,6 +833,7 @@ func trimRequestSnapshots(root string, limit int, keep string) {
 		}
 		return entries[i].modTime.Before(entries[j].modTime)
 	})
+	candidates := make(map[string]map[string]struct{})
 	remove := len(entries) - limit
 	for _, old := range entries {
 		if remove <= 0 {
@@ -815,8 +842,98 @@ func trimRequestSnapshots(root string, limit int, keep string) {
 		if old.path == keep {
 			continue
 		}
-		_ = os.Remove(old.path)
+		names, readErr := snapshotAssets(old.path)
+		if os.Remove(old.path) != nil {
+			continue
+		}
 		remove--
+		if readErr != nil {
+			continue
+		}
+		_ = os.Remove(strings.TrimSuffix(old.path, filepath.Ext(old.path)) + ".events.jsonl")
+		dir := filepath.Dir(old.path)
+		for _, name := range names {
+			if candidates[dir] == nil {
+				candidates[dir] = make(map[string]struct{})
+			}
+			candidates[dir][name] = struct{}{}
+		}
+	}
+	for dir, names := range candidates {
+		removeUnusedSnapshotAssets(dir, names)
+	}
+}
+
+var snapshotAssetName = regexp.MustCompile(`^[0-9a-f]{64}\.[a-zA-Z0-9_-]+$`)
+
+func snapshotAssets(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot struct {
+		Generator string `json:"generator"`
+		Version   int    `json:"schema_version"`
+		Items     []struct {
+			Parts []struct {
+				Image string `json:"image_path"`
+				Media string `json:"media_path"`
+			} `json:"parts"`
+		} `json:"request_items"`
+	}
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil, err
+	}
+	if snapshot.Generator != "MaiGo" || snapshot.Version != goRequestSnapshotVersion {
+		return nil, errors.New("无法确认快照资源格式")
+	}
+	var names []string
+	for _, item := range snapshot.Items {
+		for _, part := range item.Parts {
+			for _, value := range []string{part.Image, part.Media} {
+				if name, ok := strings.CutPrefix(value, "assets/"); ok && snapshotAssetName.MatchString(name) {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	return names, nil
+}
+
+// 只回收本次淘汰的快照引用过的文件。无法确认引用关系时保留资源。
+func removeUnusedSnapshotAssets(dir string, names map[string]struct{}) {
+	assets := filepath.Join(dir, "assets")
+	info, err := os.Lstat(assets)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, file := range files {
+		if !strings.EqualFold(filepath.Ext(file.Name()), ".json") {
+			continue
+		}
+		if !file.Type().IsRegular() {
+			return
+		}
+		refs, err := snapshotAssets(filepath.Join(dir, file.Name()))
+		if err != nil {
+			return
+		}
+		for _, name := range refs {
+			delete(names, name)
+		}
+		if len(names) == 0 {
+			return
+		}
+	}
+	for name := range names {
+		path := filepath.Join(assets, name)
+		if stat, err := os.Lstat(path); err == nil && stat.Mode().IsRegular() {
+			_ = os.Remove(path)
+		}
 	}
 }
 
