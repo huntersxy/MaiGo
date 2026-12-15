@@ -3,6 +3,7 @@ package storage
 // A_memorix 删除操作审计，对齐 Python metadata_store.py 的 delete_operations 方法
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -24,6 +25,15 @@ type DeleteOperationInput struct {
 
 // CreateDeleteOperation 记录一次删除操作
 func (s *Store) CreateDeleteOperation(input DeleteOperationInput) (map[string]any, error) {
+	id, err := s.RecordDeleteOperation(input)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetDeleteOperation(id)
+}
+
+// RecordDeleteOperation 逐项保存可恢复快照，只返回操作 ID。
+func (s *Store) RecordDeleteOperation(input DeleteOperationInput) (string, error) {
 	opID := ""
 	if input.OperationID != nil {
 		opID = strings.TrimSpace(*input.OperationID)
@@ -32,31 +42,6 @@ func (s *Store) CreateDeleteOperation(input DeleteOperationInput) (map[string]an
 		opID = "del_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
 	createdAt := float64(time.Now().UnixNano()) / 1e9
-	normalizedItems := make([]map[string]any, 0, len(input.Items))
-	for _, item := range input.Items {
-		if item == nil {
-			continue
-		}
-		itemType := strings.TrimSpace(stringFromRow(item, "item_type"))
-		if itemType == "" {
-			continue
-		}
-		itemHash := optionalString(strings.TrimSpace(stringFromRow(item, "item_hash")))
-		itemKey := strings.TrimSpace(stringFromRow(item, "item_key"))
-		if itemKey == "" {
-			itemKey = strings.TrimSpace(stringFromRow(item, "item_hash"))
-		}
-		payload, _ := item["payload"].(map[string]any)
-		if payload == nil {
-			payload = map[string]any{}
-		}
-		normalizedItems = append(normalizedItems, map[string]any{
-			"item_type": itemType,
-			"item_hash": itemHash,
-			"item_key":  optionalString(itemKey),
-			"payload":   payload,
-		})
-	}
 	mode := strings.TrimSpace(input.Mode)
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
@@ -75,47 +60,52 @@ func (s *Store) CreateDeleteOperation(input DeleteOperationInput) (map[string]an
 
 	c, err := s.ResolveConn(nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	const statement = "INSERT INTO delete_operations (" +
-		"operation_id, mode, selector, reason, requested_by, status, created_at, restored_at, summary_json" +
-		") VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)"
-	if _, err := c.Exec(statement, opID, mode, jsonDumps(selector), optionalString(reason), optionalString(requestedBy),
-		status, createdAt, jsonDumps(summary)); err != nil {
-		return nil, err
+	selectorJSON, err := json.Marshal(selector)
+	if err != nil {
+		return "", err
 	}
-	if len(normalizedItems) > 0 {
-		const itemStatement = "INSERT INTO delete_operation_items (" +
-			"operation_id, item_type, item_hash, item_key, payload_json, created_at" +
-			") VALUES (?, ?, ?, ?, ?, ?)"
-		for _, item := range normalizedItems {
-			if _, err := c.Exec(itemStatement, opID, item["item_type"], item["item_hash"], item["item_key"],
-				jsonDumps(item["payload"]), createdAt); err != nil {
-				return nil, err
+	summaryJSON, err := json.Marshal(summary)
+	if err != nil {
+		return "", err
+	}
+	err = TransactionOn(c, true, func(tx *Tx) error {
+		if _, err := tx.Exec(`INSERT INTO delete_operations (
+        operation_id,mode,selector,reason,requested_by,status,created_at,restored_at,summary_json)
+        VALUES (?,?,?,?,?,?,?,NULL,?)`, opID, mode, string(selectorJSON), optionalString(reason), optionalString(requestedBy), status, createdAt, string(summaryJSON)); err != nil {
+			return err
+		}
+		for _, item := range input.Items {
+			kind := strings.TrimSpace(stringFromRow(item, "item_type"))
+			if kind == "" {
+				continue
+			}
+			hash := strings.TrimSpace(stringFromRow(item, "item_hash"))
+			key := strings.TrimSpace(stringFromRow(item, "item_key"))
+			if key == "" {
+				key = hash
+			}
+			payload, _ := item["payload"].(map[string]any)
+			if payload == nil {
+				payload = map[string]any{}
+			}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`INSERT INTO delete_operation_items
+                (operation_id,item_type,item_hash,item_key,payload_json,created_at)
+                VALUES (?,?,?,?,?,?)`, opID, kind, optionalString(hash), optionalString(key), string(encoded), createdAt); err != nil {
+				return err
 			}
 		}
-	}
-	if err := c.Commit(); err != nil {
-		return nil, err
-	}
-	created, err := s.GetDeleteOperation(opID)
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if created != nil {
-		return created, nil
-	}
-	return map[string]any{
-		"operation_id": opID,
-		"mode":         mode,
-		"selector":     selector,
-		"reason":       reason,
-		"requested_by": requestedBy,
-		"status":       status,
-		"created_at":   createdAt,
-		"summary":      summary,
-		"items":        normalizedItems,
-	}, nil
+	return opID, nil
 }
 
 // MarkDeleteOperationRestored 标记删除操作已恢复

@@ -4,6 +4,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -111,8 +112,43 @@ func (s *DeleteAdminService) buildDeletePlan(mode string, selector map[string]an
 		if len(hashes) == 0 {
 			hashes = s.resolveRelationHashes(selector)
 		}
-		for _, hashValue := range hashes {
-			appendRelation(hashValue)
+		hashes = dedupeStrings(hashes)
+		rows, err := s.Meta().GetRelationsByHashes(hashes, true)
+		if err != nil {
+			plan.ErrorMessage = err.Error()
+			return plan
+		}
+		encoded, err := json.Marshal(hashes)
+		if err != nil {
+			plan.ErrorMessage = err.Error()
+			return plan
+		}
+		links, err := s.Meta().Query(`SELECT relation_hash,paragraph_hash FROM paragraph_relations
+        WHERE relation_hash IN (SELECT value FROM json_each(?))
+        ORDER BY relation_hash,paragraph_hash`, string(encoded))
+		if err != nil {
+			plan.ErrorMessage = err.Error()
+			return plan
+		}
+		paragraphs := make(map[string][]string, len(hashes))
+		for _, link := range links {
+			hash := rowString(link, "relation_hash")
+			paragraphs[hash] = append(paragraphs[hash], rowString(link, "paragraph_hash"))
+		}
+		for _, hash := range hashes {
+			row := rows[hash]
+			if row == nil {
+				row, err = s.Meta().GetDeletedRelation(hash)
+				if err != nil {
+					plan.ErrorMessage = err.Error()
+					return plan
+				}
+				if row == nil {
+					continue
+				}
+			}
+			relationHashes[hash] = struct{}{}
+			plan.Items = append(plan.Items, relationSnapshot(hash, row, paragraphs[hash]))
 		}
 	case "paragraph":
 		for _, row := range s.resolveParagraphTargets(selector, false) {

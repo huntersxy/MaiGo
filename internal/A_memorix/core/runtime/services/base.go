@@ -174,7 +174,7 @@ type Metadata interface {
 	RestoreExternalMemoryRefs(refs []map[string]any) (int, error)
 	RestoreTableRowFromSnapshot(table string, snapshot map[string]any, conn *storage.Conn) (bool, error)
 
-	CreateDeleteOperation(input storage.DeleteOperationInput) (map[string]any, error)
+	RecordDeleteOperation(input storage.DeleteOperationInput) (string, error)
 	GetDeleteOperation(operationID string) (map[string]any, error)
 	ListDeleteOperations(limit int, mode string) ([]map[string]any, error)
 	UpdateDeleteOperationState(operationID string, status string, summaryPatch map[string]any, conn *storage.Conn) (bool, error)
