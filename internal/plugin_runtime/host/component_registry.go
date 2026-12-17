@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/dlclark/regexp2"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.uber.org/zap"
 
@@ -64,7 +65,7 @@ type ComponentEntry struct {
 	CommandPattern        string
 	Permission            string
 	InterceptMessageLevel int
-	pattern               *regexp.Regexp
+	pattern               *commandPattern
 
 	// MESSAGE_GATEWAY
 	RouteType string
@@ -633,7 +634,12 @@ func (r *ComponentRegistry) FindCommandByText(text, sessionID string) (*Componen
 			continue
 		}
 		if entry.pattern != nil {
-			if match := entry.pattern.FindStringSubmatch(text); match != nil {
+			match, err := entry.pattern.FindStringSubmatch(text)
+			if err != nil {
+				zap.L().Warn("命令正则匹配失败", zap.String("command", entry.FullName), zap.Error(err))
+				continue
+			}
+			if match != nil {
 				return entry, commandNamedGroups(entry.pattern, match)
 			}
 		}
@@ -1144,16 +1150,50 @@ func normalizeCommandAliases(raw any) []string {
 	return out
 }
 
-func compileCommandPattern(pattern string) (*regexp.Regexp, error) {
-	// Python 命名组 (?P<name>...) 在 RE2 中写作 (?<name>...)
-	pattern = strings.ReplaceAll(pattern, "(?P<", "(?<")
-	return regexp.Compile(pattern)
+func compileCommandPattern(pattern string) (*commandPattern, error) {
+	// 插件命令正则按 Python re 语法编写（上游宿主是 Python）：保留 (?P<name>…) 命名组，
+	// 并支持前瞻/后顾等 RE2 没有的语法，因此用 regexp2（.NET/Python 兼容）编译。
+	compiled, err := regexp2.Compile(pattern, regexp2.RE2)
+	if err != nil {
+		return nil, err
+	}
+	// 插件正则来自第三方，匹配超时兜底，避免灾难性回溯卡住消息处理
+	compiled.MatchTimeout = commandPatternMatchTimeout
+	return &commandPattern{re: compiled}, nil
 }
 
-func commandNamedGroups(pattern *regexp.Regexp, match []string) map[string]string {
+// commandPatternMatchTimeout 单条命令正则的匹配上限
+const commandPatternMatchTimeout = time.Second
+
+// commandPattern 包装 regexp2 正则，提供命名捕获组匹配
+type commandPattern struct {
+	re *regexp2.Regexp
+}
+
+// FindStringSubmatch 匹配文本并返回各捕获组文本；下标与 Python/RE2 一致，[0] 是整段匹配
+func (p *commandPattern) FindStringSubmatch(text string) ([]string, error) {
+	match, err := p.re.FindStringMatch(text)
+	if err != nil || match == nil {
+		return nil, err
+	}
+	groups := match.Groups()
+	out := make([]string, len(groups))
+	for index, group := range groups {
+		out[index] = group.String()
+	}
+	return out, nil
+}
+
+func commandNamedGroups(pattern *commandPattern, match []string) map[string]string {
 	groups := make(map[string]string)
-	for index, name := range pattern.SubexpNames() {
-		if index == 0 || name == "" || index >= len(match) {
+	names := pattern.re.GetGroupNames()
+	numbers := pattern.re.GetGroupNumbers()
+	for index, number := range numbers {
+		if number == 0 || index >= len(names) || index >= len(match) {
+			continue
+		}
+		name := names[index]
+		if name == "" {
 			continue
 		}
 		groups[name] = match[index]
