@@ -284,19 +284,21 @@ func (m *failoverModel) emitFinalError(ctx context.Context, err error, modelName
 		zap.String("model", modelName),
 		zap.String("session_id", sessionID),
 		zap.Int("model_count", len(m.models)),
-		zap.Error(err),
+		ErrorField(err),
 	}
 	fields = append(fields, ErrorLogFields(err)...)
 	zap.L().Error("所有模型均尝试失败", fields...)
 	emitLLMErrorEvent(LLMErrorEvent{
-		SessionID:         sessionID,
-		TaskName:          string(m.task),
-		RequestType:       requestType,
-		ModelName:         modelName,
-		Message:           err.Error(),
-		StatusCode:        diag.StatusCode,
-		ProviderRequestID: diag.ProviderRequestID,
-		RequestID:         diag.RequestID,
+		SessionID:            sessionID,
+		TaskName:             string(m.task),
+		RequestType:          requestType,
+		ModelName:            modelName,
+		Message:              DisplayErrorMessage(err),
+		StatusCode:           diag.StatusCode,
+		ProviderRequestID:    diag.ProviderRequestID,
+		ProviderErrorCode:    diag.ProviderErrorCode,
+		ProviderErrorMessage: diag.ProviderErrorMessage,
+		RequestID:            diag.RequestID,
 	})
 }
 
@@ -309,7 +311,7 @@ func (m *failoverModel) logModelAttemptFailure(ctx context.Context, name string,
 		zap.String("model", name),
 		zap.String("session_id", sessionID),
 		zap.Bool("has_next_model", hasNext),
-		zap.Error(err),
+		ErrorField(err),
 	}
 	fields = append(fields, ErrorLogFields(err)...)
 	if hasNext {
