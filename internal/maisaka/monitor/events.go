@@ -381,8 +381,8 @@ func EmitFlowStep(sessionID, runID, step, title, detail string, cycleID *int, tr
 }
 
 // EmitLLMRetry 广播模型请求失败后的重试进度
-// statusCode/providerRequestID/requestID 为补充诊断字段，缺省时不写入载荷
-func EmitLLMRetry(sessionID, taskName, requestType, modelName string, attempt, maxAttempts int, reason, errorMessage string, retryInterval float64, statusCode int, providerRequestID, requestID string) {
+// 状态码、Provider 错误详情和请求编号缺省时不写入载荷
+func EmitLLMRetry(sessionID, taskName, requestType, modelName string, attempt, maxAttempts int, reason, errorMessage string, retryInterval float64, statusCode int, providerRequestID, providerErrorCode, providerErrorMessage, requestID string) {
 	payload := map[string]any{
 		"session_id":     sessionID,
 		"task_name":      taskName,
@@ -403,6 +403,12 @@ func EmitLLMRetry(sessionID, taskName, requestType, modelName string, attempt, m
 	if providerRequestID != "" {
 		payload["provider_request_id"] = providerRequestID
 	}
+	if providerErrorCode != "" {
+		payload["provider_error_code"] = providerErrorCode
+	}
+	if providerErrorMessage != "" {
+		payload["provider_error_message"] = providerErrorMessage
+	}
 	if requestID != "" {
 		payload["request_id"] = requestID
 	}
@@ -410,7 +416,7 @@ func EmitLLMRetry(sessionID, taskName, requestType, modelName string, attempt, m
 }
 
 // EmitLLMError 广播模型请求最终失败
-func EmitLLMError(sessionID, taskName, requestType, modelName, message string, statusCode int, providerRequestID, requestID string) {
+func EmitLLMError(sessionID, taskName, requestType, modelName, message string, statusCode int, providerRequestID, providerErrorCode, providerErrorMessage, requestID string) {
 	payload := map[string]any{
 		"session_id":   sessionID,
 		"task_name":    taskName,
@@ -424,6 +430,12 @@ func EmitLLMError(sessionID, taskName, requestType, modelName, message string, s
 	}
 	if providerRequestID != "" {
 		payload["provider_request_id"] = providerRequestID
+	}
+	if providerErrorCode != "" {
+		payload["provider_error_code"] = providerErrorCode
+	}
+	if providerErrorMessage != "" {
+		payload["provider_error_message"] = providerErrorMessage
 	}
 	if requestID != "" {
 		payload["request_id"] = requestID

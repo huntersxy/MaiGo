@@ -14,13 +14,15 @@ import (
 
 // ErrorDiagnostics 从错误链提取的诊断信息
 type ErrorDiagnostics struct {
-	Type              string
-	StatusCode        int
-	ProviderRequestID string
-	ProviderMessage   string
-	RequestID         string
-	SnapshotPath      string
-	ReplayCommand     string
+	Type                 string
+	StatusCode           int
+	ProviderRequestID    string
+	ProviderMessage      string
+	ProviderErrorCode    string
+	ProviderErrorMessage string
+	RequestID            string
+	SnapshotPath         string
+	ReplayCommand        string
 }
 
 // DiagnoseError 提取失败链上的状态码、上游请求编号与快照信息
@@ -34,6 +36,9 @@ func DiagnoseError(err error) ErrorDiagnostics {
 		out.StatusCode = statusErr.StatusCode
 		out.ProviderRequestID = statusErr.RequestID
 		out.ProviderMessage = statusErr.Message
+		details := statusErr.ProviderDetails()
+		out.ProviderErrorCode = details.Code
+		out.ProviderErrorMessage = details.Message
 	}
 	if path, _, ok := RequestSnapshotInfo(err); ok {
 		out.SnapshotPath = path
@@ -59,6 +64,12 @@ func ErrorLogFields(err error) []zap.Field {
 	if diag.ProviderMessage != "" {
 		fields = append(fields, zap.String("provider_message", diag.ProviderMessage))
 	}
+	if diag.ProviderErrorCode != "" {
+		fields = append(fields, zap.String("provider_error_code", diag.ProviderErrorCode))
+	}
+	if diag.ProviderErrorMessage != "" {
+		fields = append(fields, zap.String("provider_error_message", diag.ProviderErrorMessage))
+	}
 	if diag.RequestID != "" {
 		fields = append(fields, zap.String("request_id", diag.RequestID))
 	}
@@ -69,6 +80,34 @@ func ErrorLogFields(err error) []zap.Field {
 		fields = append(fields, zap.String("replay_command", diag.ReplayCommand))
 	}
 	return fields
+}
+
+// DisplayErrorMessage 返回面向日志和监控页面的失败文案。
+func DisplayErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	statusErr := asHTTPStatusError(err)
+	if statusErr == nil {
+		return err.Error()
+	}
+	details := statusErr.ProviderDetails()
+	prefix := fmt.Sprintf("上游 HTTP %d 错误", statusErr.StatusCode)
+	if details.Code != "" {
+		prefix += " [" + details.Code + "]"
+	}
+	if details.Message != "" {
+		return prefix + "：" + details.Message
+	}
+	if strings.TrimSpace(statusErr.Message) != "" {
+		return prefix + "：" + strings.TrimSpace(statusErr.Message)
+	}
+	return prefix
+}
+
+// ErrorField 使用可读的上游错误文案写入日志的 error 字段。
+func ErrorField(err error) zap.Field {
+	return zap.String("error", DisplayErrorMessage(err))
 }
 
 func asHTTPStatusError(err error) *HTTPStatusError {

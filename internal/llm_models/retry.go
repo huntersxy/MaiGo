@@ -18,33 +18,37 @@ import (
 )
 
 // LLMRetryEvent 对齐 Python _schedule_llm_retry_event 的广播载荷
-// StatusCode/ProviderRequestID/RequestID 为 Go 侧补充的诊断字段
+// StatusCode、ProviderRequestID、ProviderError* 和 RequestID 为 Go 侧补充的诊断字段
 type LLMRetryEvent struct {
-	SessionID         string
-	TaskName          string
-	RequestType       string
-	ModelName         string
-	Attempt           int
-	MaxAttempts       int
-	Reason            string
-	ErrorMessage      string
-	RetryInterval     float64
-	StatusCode        int
-	ProviderRequestID string
-	RequestID         string
+	SessionID            string
+	TaskName             string
+	RequestType          string
+	ModelName            string
+	Attempt              int
+	MaxAttempts          int
+	Reason               string
+	ErrorMessage         string
+	RetryInterval        float64
+	StatusCode           int
+	ProviderRequestID    string
+	ProviderErrorCode    string
+	ProviderErrorMessage string
+	RequestID            string
 }
 
 // LLMErrorEvent 对齐 Python _schedule_llm_error_event 的广播载荷
-// StatusCode/ProviderRequestID/RequestID 为 Go 侧补充的诊断字段
+// StatusCode、ProviderRequestID、ProviderError* 和 RequestID 为 Go 侧补充的诊断字段
 type LLMErrorEvent struct {
-	SessionID         string
-	TaskName          string
-	RequestType       string
-	ModelName         string
-	Message           string
-	StatusCode        int
-	ProviderRequestID string
-	RequestID         string
+	SessionID            string
+	TaskName             string
+	RequestType          string
+	ModelName            string
+	Message              string
+	StatusCode           int
+	ProviderRequestID    string
+	ProviderErrorCode    string
+	ProviderErrorMessage string
+	RequestID            string
 }
 
 var (
@@ -251,7 +255,7 @@ func (r attemptRunner) logFields(ctx context.Context, recorder *snapshotAttemptR
 			zap.String("provider", r.Snapshot.Config.ProviderName),
 			zap.String("endpoint", sanitizeDiagnosticURL(r.Snapshot.Config.BaseURL)))
 	}
-	fields = append(fields, zap.Error(err))
+	fields = append(fields, ErrorField(err))
 	return append(fields, ErrorLogFields(err)...)
 }
 
@@ -322,18 +326,20 @@ func (r attemptRunner) scheduleRetryEvent(ctx context.Context, recorder *snapsho
 		requestID = recorder.RequestID
 	}
 	emitLLMRetryEvent(LLMRetryEvent{
-		SessionID:         sessionID,
-		TaskName:          string(r.Task),
-		RequestType:       requestType,
-		ModelName:         r.Model,
-		Attempt:           attempt,
-		MaxAttempts:       r.Policy.MaxAttempts,
-		Reason:            retryReason(err),
-		ErrorMessage:      err.Error(),
-		RetryInterval:     r.Policy.Interval.Seconds(),
-		StatusCode:        diag.StatusCode,
-		ProviderRequestID: diag.ProviderRequestID,
-		RequestID:         requestID,
+		SessionID:            sessionID,
+		TaskName:             string(r.Task),
+		RequestType:          requestType,
+		ModelName:            r.Model,
+		Attempt:              attempt,
+		MaxAttempts:          r.Policy.MaxAttempts,
+		Reason:               retryReason(err),
+		ErrorMessage:         DisplayErrorMessage(err),
+		RetryInterval:        r.Policy.Interval.Seconds(),
+		StatusCode:           diag.StatusCode,
+		ProviderRequestID:    diag.ProviderRequestID,
+		ProviderErrorCode:    diag.ProviderErrorCode,
+		ProviderErrorMessage: diag.ProviderErrorMessage,
+		RequestID:            requestID,
 	})
 }
 
