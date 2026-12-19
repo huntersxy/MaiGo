@@ -11,6 +11,8 @@ import (
 	_ "image/png"
 	"math"
 
+	"MaiGo/internal/common/media"
+
 	"github.com/disintegration/imaging"
 	"go.uber.org/zap"
 	_ "golang.org/x/image/bmp"
@@ -25,6 +27,16 @@ func CompressImageToSize(imageBytes []byte, targetSize int) ([]byte, error) {
 	}
 	if targetSize <= 0 || len(imageBytes) <= targetSize {
 		return imageBytes, nil
+	}
+	if media.IsGIF(imageBytes) {
+		sheet, _, _, err := media.GIFForVision(imageBytes, 512)
+		if err != nil {
+			return nil, err
+		}
+		if len(sheet) <= targetSize {
+			return sheet, nil
+		}
+		imageBytes = sheet
 	}
 	img, err := decodeImageBytes(imageBytes)
 	if err != nil {
