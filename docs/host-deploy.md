@@ -9,12 +9,13 @@
 ├── app/         实例目录（config data host bots logs plugins media stickers depends-data）
 ├── releases/    每次发布的产物，保留最近 3 个；滚动构建记为 dev-<短提交>
 ├── current -> releases/<id>/
+├── manager/    稳定的 maigo-manager
 ├── deploy/      install.sh / deploy.sh / update.sh / ci-trigger.sh / migrate-from-docker.sh / sync_bundled_plugins.sh
 ├── incoming/    下载或手工投放的发布包
 └── maigo.env    环境变量（640 root:maibot，含密钥）
 ```
 
-`current` 包含 `maigo`、`COMMIT`、`VERSION`、`python_bridge`、`dashboard/dist`、`desktop_pet/presets`、可选 `bundled-plugins` 与 `host-scripts`。`deploy.sh` 把 `host-scripts` 写回 `deploy/`，再把随包插件同步到实例 `app/plugins/`，并保留插件配置与数据。
+`current` 包含 `maigo`、`maigo-manager`、`COMMIT`、`VERSION`、`python_bridge`、`dashboard/dist`、`desktop_pet/presets`、可选 `bundled-plugins` 与 `host-scripts`。`deploy.sh` 把 Manager 写入稳定的 `manager/`，刷新 `host-scripts` 到 `deploy/`，再把随包插件同步到实例 `app/plugins/`，并保留插件配置与数据。systemd 启动稳定 Manager，由 Manager 启动 `current/maigo`。
 
 ## 首次安装
 
@@ -73,7 +74,7 @@ if [ "$pid" -gt 0 ]; then
 fi
 ```
 
-确认 COMMIT 与目标 SHA 完全相同、服务处于 active、运行文件与发布文件为同一文件。再检查宿主 `/health` 和目标 Worker 就绪状态。启用[只读快照](ops-snapshot.md)时可交叉核对 revision。若不一致，检查工作流通知、下载摘要、部署日志、健康检查及是否触发回滚。业务验收另行记录。
+确认 COMMIT 与目标 SHA 完全相同、服务处于 active、运行文件与发布文件为同一文件。再检查宿主 `/health`、Manager 进程、目标 Worker 就绪状态和 `NRestarts`。启用[只读快照](ops-snapshot.md)时可交叉核对 revision。若不一致，检查工作流通知、下载摘要、部署日志、健康检查及是否触发回滚。业务验收另行记录。
 
 ## 回滚
 

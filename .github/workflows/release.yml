@@ -94,6 +94,10 @@ jobs:
                 go build -tags="rlottie sqlite_fts5 sqlite_stat4 sqlite_math_functions sqlite_dbstat" -trimpath \
                 -ldflags="-s -w -X MaiGo/internal/common/version.Build=${VERSION} -X MaiGo/internal/common/version.revision=${GITHUB_SHA}" \
                 -o dist/maigo .
+              CGO_ENABLED=1 CGO_LDFLAGS="-static -lwebp -lsharpyuv -lm" \
+                go build -tags="rlottie sqlite_fts5 sqlite_stat4 sqlite_math_functions sqlite_dbstat" -trimpath \
+                -ldflags="-s -w -X MaiGo/internal/common/version.Build=${VERSION} -X MaiGo/internal/common/version.revision=${GITHUB_SHA}" \
+                -o dist/maigo-manager ./cmd/maigo-manager
               CGO_ENABLED=0 \
                 sh plugins/snowluma_adapter/build.sh dist/bundled-plugins/maibot-team_snowluma-adapter
               cp -a /usr/local/share/licenses/rlottie dist/rlottie-licenses
@@ -110,6 +114,7 @@ jobs:
           mkdir -p "$stage"
 
           cp dist/maigo "$stage/maigo"
+          cp dist/maigo-manager "$stage/maigo-manager"
           cp -a dist/rlottie-licenses "$stage/rlottie-licenses"
           mkdir -p "$stage/plugin-licenses/chinese_typo"
           cp plugins/built_in/chinese_typo/{pinyin_tone3.LICENSE,typo_words.LICENSE,typo_words.NOTICE} "$stage/plugin-licenses/chinese_typo/"
@@ -164,9 +169,9 @@ jobs:
 
           # 持久化宿主脚本随包发布；deploy.sh 切换版本后写回 /opt/maigo/deploy
           mkdir -p "$stage/host-scripts"
-          for script in deploy.sh update.sh ci-trigger.sh sync_bundled_plugins.sh migrate-from-docker.sh; do
+          for script in deploy.sh update.sh ci-trigger.sh sync_bundled_plugins.sh migrate-from-docker.sh maigo.service; do
             cp "deploy/host/$script" "$stage/host-scripts/$script"
-            chmod +x "$stage/host-scripts/$script"
+            if [ "$script" != "maigo.service" ]; then chmod +x "$stage/host-scripts/$script"; fi
           done
           name="maigo-${VERSION}-linux-${ARCH}"
           adapter="$stage/bundled-plugins/maibot-team_snowluma-adapter"
@@ -196,7 +201,7 @@ jobs:
           test "$(cat "$tar_dir/COMMIT")" = "$GITHUB_SHA"
           plugin="bin/linux-$ARCH/plugin"
           cmp "$tar_dir/bundled-plugins/maibot-team_snowluma-adapter/$plugin" "$zip_dir/$plugin"
-          for binary in "$tar_dir/maigo" "$zip_dir/$plugin"; do
+          for binary in "$tar_dir/maigo" "$tar_dir/maigo-manager" "$zip_dir/$plugin"; do
             file "$binary"
             machine="$(LC_ALL=C readelf -h "$binary" | awk -F ': *' '/Machine:/ {print $2}')"
             test "$machine" = "$ELF_MACHINE"
@@ -207,6 +212,7 @@ jobs:
             fi
           done
           timeout 20s "$tar_dir/maigo" --version
+          timeout 20s "$tar_dir/maigo-manager" --version
 
       - uses: actions/upload-artifact@v4
         with:

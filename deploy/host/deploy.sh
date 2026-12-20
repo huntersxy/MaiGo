@@ -115,6 +115,7 @@ trap 'rm -rf "$staging"' EXIT
 log "解包 $(basename "$package")"
 tar -xzf "$package" -C "$staging"
 [ -x "$staging/maigo" ] || die "发布包缺少可执行文件 maigo"
+[ -x "$staging/maigo-manager" ] || die "发布包缺少可执行文件 maigo-manager"
 [ -f "$staging/VERSION" ] || die "发布包缺少 VERSION"
 
 version="$(tr -d '[:space:]' < "$staging/VERSION")"
@@ -139,6 +140,11 @@ mv "$staging" "$target"
 chown -R maibot:maibot "$target"
 trap 'rm -rf "$target.old"' EXIT
 
+mkdir -p "$ROOT/manager"
+install -m 755 -o maibot -g maibot "$target/maigo-manager" "$ROOT/manager/maigo-manager.new"
+mv -f "$ROOT/manager/maigo-manager.new" "$ROOT/manager/maigo-manager"
+log "已更新稳定 Manager"
+
 active_before="$(current_version)"
 log "切换 current -> releases/$release_id"
 switch_to "$target"
@@ -151,8 +157,15 @@ if [ -d "$target/host-scripts" ]; then
             install -m 755 "$target/host-scripts/$script" "$ROOT/deploy/$script"
         fi
     done
+    if [ -f "$target/host-scripts/maigo.service" ]; then
+        install -m 644 "$target/host-scripts/maigo.service" /etc/systemd/system/maigo.service
+        systemctl daemon-reload
+    fi
     log "已刷新 $ROOT/deploy 宿主脚本"
 fi
+
+# 新的稳定 Manager 接管进程后，旧的自更新临时二进制不再覆盖当前发布包。
+rm -f "$ROOT/app/data/self_update/active_binary.json" "$ROOT/app/data/self_update/pending_binary.json"
 
 # 仓库随包附带的第三方插件同步到实例 plugins/（保留现网 config/data）
 # 用 bash 调用，避免打包后丢失可执行位导致跳过同步

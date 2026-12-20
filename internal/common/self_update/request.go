@@ -33,6 +33,16 @@ func PendingPath(root string) string {
 	return filepath.Join(StateDir(root), "pending.json")
 }
 
+// PendingBinaryPath 返回源码更新构建出的待启动二进制路径记录。
+func PendingBinaryPath(root string) string {
+	return filepath.Join(StateDir(root), "pending_binary.json")
+}
+
+// ActiveBinaryPath 返回 Manager 已确认可用的自更新二进制路径记录。
+func ActiveBinaryPath(root string) string {
+	return filepath.Join(StateDir(root), "active_binary.json")
+}
+
 // ResultPath 返回最近一次更新结果路径
 func ResultPath(root string) string {
 	return filepath.Join(StateDir(root), "last_result.json")

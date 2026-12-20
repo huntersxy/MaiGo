@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"MaiGo/internal/common/self_update"
@@ -21,6 +20,9 @@ func applyHostPendingUpdate(workspace Workspace, releaseLock func()) error {
 			return nil
 		}
 		return err
+	}
+	if os.Getenv("MAIGO_MANAGER_MODE") == "1" {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
@@ -35,7 +37,7 @@ func applyHostPendingUpdate(workspace Workspace, releaseLock func()) error {
 	if result == nil {
 		return nil
 	}
-	markerPath := filepath.Join(selfupdate.StateDir(root), "pending_binary.json")
+	markerPath := selfupdate.PendingBinaryPath(root)
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
 		return nil
