@@ -20,8 +20,9 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 
 log "创建目录 $ROOT"
-mkdir -p "$ROOT"/{app,releases,deploy,incoming}
+mkdir -p "$ROOT"/{app,releases,deploy,incoming,manager}
 install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$ROOT/.cache/uv"
+chown "$SERVICE_USER:$SERVICE_USER" "$ROOT/manager"
 for script in deploy.sh update.sh ci-trigger.sh migrate-from-docker.sh sync_bundled_plugins.sh; do
     install -m 755 "$SCRIPT_DIR/$script" "$ROOT/deploy/$script"
 done

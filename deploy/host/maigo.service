@@ -9,7 +9,7 @@ User=maibot
 Group=maibot
 WorkingDirectory=/opt/maigo/app
 EnvironmentFile=/opt/maigo/maigo.env
-ExecStart=/opt/maigo/current/maigo run -d /opt/maigo/app
+ExecStart=/opt/maigo/manager/maigo-manager run --app /opt/maigo/current/maigo --data-dir /opt/maigo/app
 # 给 Bot 的排空和落盘留出完整停机预算。
 TimeoutStopSec=120
 Restart=always

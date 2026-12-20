@@ -2,7 +2,7 @@
 
 本页记录运行时和存储实现差异。产品行为调整见[规则断句](reply-splitter.md)，版本核对见[上游对齐](upstream-alignment.md)。
 
-- **启动与更新**：Python 由 `launcher.py` 常驻并分阶段执行 `bootstrap.py`、`updater.py`。Go 在宿主退出后直接调用 `self_update.ApplyPending`，成功构建新二进制后释放 `host/run.lock` 并以同一参数启动新进程。
+- **启动与更新**：Python 由 `launcher.py` 常驻并分阶段执行 `bootstrap.py`、`updater.py`。Go 由稳定的 `maigo-manager` 启动版本化宿主，宿主退出后由 Manager 调用 `self_update.ApplyPending`，等待健康检查通过后再确认新二进制。
 - **终端输入**：宿主命令与 IPC 路径一致；Go 使用标准输入逐行读取，不提供 prompt_toolkit 的历史浏览和 Tab 补全。
 - **Windows 进程回收**：Python 使用 Job Object；Go 使用进程树信号与 `taskkill /T /F`，语义同为停止 Worker 及其子进程。
 - **插件依赖分析**：Python 在 Bot 目录启动 `requirements_report` 子进程；Go 直接读取插件 Manifest，并调用同一套 PEP 440 与依赖流水线代码。

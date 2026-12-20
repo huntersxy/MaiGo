@@ -60,6 +60,33 @@ func ApplyPending(ctx context.Context, root string) (*UpdateResult, error) {
 	return result, nil
 }
 
+// RollbackLastSourceUpdate 恢复最近一次已经完成、但尚未通过启动验收的源码更新。
+// 仅对包含 Git 仓库的源码根目录生效，包环境返回 nil。
+func RollbackLastSourceUpdate(ctx context.Context, root string) error {
+	resolved, err := resolveRoot(root)
+	if err != nil {
+		return err
+	}
+	if !pathExists(filepath.Join(resolved, ".git")) {
+		return nil
+	}
+	result, err := ReadLastResult(resolved)
+	if err != nil || result == nil || !result.Success || result.FromCommit == "" || result.ToCommit == "" || result.FromCommit == result.ToCommit {
+		return err
+	}
+	if err := gitResetHard(ctx, resolved, result.FromCommit); err != nil {
+		return err
+	}
+	if result.DependenciesSynced {
+		if tool := detectDependencyTool(resolved); tool != "" {
+			if err := syncDependencies(ctx, resolved, tool); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func applyPendingInto(ctx context.Context, root string, pending PendingUpdate, result *UpdateResult) error {
 	if isPackagePending(pending) {
 		return applyPackageUpdate(ctx, root, pending, result)
