@@ -238,9 +238,13 @@ func (s *EpisodeService) enrichParagraphParticipants(paragraphs []map[string]any
 			item[key] = value
 		}
 		paragraphHash := pyStrip(pyStrOrEmpty(item["hash"]))
-		names := make(map[string]struct{})
-		for _, entity := range entityMap[paragraphHash] {
+		var names map[string]struct{}
+		entities := entityMap[paragraphHash]
+		for _, entity := range entities {
 			if name := pyStrip(pyStrOrEmpty(entity["name"])); name != "" {
+				if names == nil {
+					names = make(map[string]struct{}, len(entities))
+				}
 				names[name] = struct{}{}
 			}
 		}

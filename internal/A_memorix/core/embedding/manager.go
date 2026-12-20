@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -272,13 +271,10 @@ func (m *EmbeddingManager) EncodeWithCache(
 	if !m.enableCache {
 		return m.Encode(ctx, texts, batchSize, showProgress, true)
 	}
-	type indexedEmbedding struct {
-		index     int
-		embedding []float32
-	}
-	cached := make([]indexedEmbedding, 0, len(texts))
+	finalEmbeddings := make([][]float32, len(texts))
 	uncachedTexts := make([]string, 0, len(texts))
 	uncachedIndices := make([]int, 0, len(texts))
+	uncachedKeys := make([]string, 0, len(texts))
 	for index, text := range texts {
 		cacheKey := m.cacheKey(text)
 		m.cacheMu.Lock()
@@ -290,11 +286,12 @@ func (m *EmbeddingManager) EncodeWithCache(
 		}
 		m.cacheMu.Unlock()
 		if ok {
-			cached = append(cached, indexedEmbedding{index: index, embedding: cloneVector(embedding)})
+			finalEmbeddings[index] = cloneVector(embedding)
 			continue
 		}
 		uncachedTexts = append(uncachedTexts, text)
 		uncachedIndices = append(uncachedIndices, index)
+		uncachedKeys = append(uncachedKeys, cacheKey)
 	}
 
 	if len(uncachedTexts) > 0 {
@@ -303,19 +300,13 @@ func (m *EmbeddingManager) EncodeWithCache(
 			return nil, err
 		}
 		m.cacheMu.Lock()
-		for index, text := range uncachedTexts {
-			m.storeEmbeddingLocked(m.cacheKey(text), newEmbeddings[index])
+		for index := range uncachedTexts {
+			m.storeEmbeddingLocked(uncachedKeys[index], newEmbeddings[index])
 		}
 		m.cacheMu.Unlock()
 		for index, absoluteIndex := range uncachedIndices {
-			cached = append(cached, indexedEmbedding{index: absoluteIndex, embedding: cloneVector(newEmbeddings[index])})
+			finalEmbeddings[absoluteIndex] = cloneVector(newEmbeddings[index])
 		}
-	}
-
-	sort.Slice(cached, func(i, j int) bool { return cached[i].index < cached[j].index })
-	finalEmbeddings := make([][]float32, len(cached))
-	for index := range cached {
-		finalEmbeddings[index] = cached[index].embedding
 	}
 	return finalEmbeddings, nil
 }
