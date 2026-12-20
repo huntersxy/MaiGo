@@ -7,7 +7,8 @@ set -euo pipefail
 ROOT="${MAIGO_ROOT:-/opt/maigo}"
 REPO="${MAIGO_REPO:-huntersxy/MaiGo}"
 # 国内直连 GitHub 资产常被中断，按顺序回退；内容用 API 给出的 sha256 校验
-MIRRORS="${MAIGO_GH_MIRRORS:-https://gh-proxy.com/ https://ghfast.top/ }"
+# 镜像不可用时必须保留 GitHub 官方直连，避免把镜像 DNS 故障误判为发布失败。
+MIRRORS="${MAIGO_GH_MIRRORS:-https://gh-proxy.com/ https://ghfast.top/ direct}"
 DRY_RUN=0
 FORCE=0
 EXPECT_COMMIT=""
@@ -172,7 +173,12 @@ if [ "$local_size" -gt 0 ] && [ "$expected_size" -gt 0 ]; then
 fi
 
 download() {
-    local url="$1" code
+    local prefix="$1" url code
+    if [ "$prefix" = "direct" ]; then
+        url="$asset_url"
+    else
+        url="${prefix}${asset_url}"
+    fi
     log "下载 ${tag}：${url}"
     # 416 表示本地已续传到底，交给校验判断
     code="$(curl -sSL --retry 2 --retry-delay 2 --retry-all-errors -C - \
