@@ -442,6 +442,15 @@ func isTruthy(value any) bool {
 		return v != 0
 	case float64:
 		return v != 0
+	case json.Number:
+		if number, err := v.Int64(); err == nil {
+			return number != 0
+		}
+		number, err := v.Float64()
+		if err != nil {
+			return math.IsInf(number, 0)
+		}
+		return number != 0
 	case []any:
 		return len(v) > 0
 	case map[string]any:
@@ -471,6 +480,8 @@ func pyStr(value any) string {
 		return strconv.Itoa(v)
 	case int64:
 		return strconv.FormatInt(v, 10)
+	case json.Number:
+		return v.String()
 	default:
 		return fmt.Sprint(value)
 	}

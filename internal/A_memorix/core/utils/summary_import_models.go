@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -245,7 +246,17 @@ func (i *SummaryImporter) parseLLMResponse(response string) map[string]any {
 		return map[string]any{}
 	}
 	var data map[string]any
-	if err := json.Unmarshal([]byte(response[start:end+1]), &data); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(response[start : end+1]))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
+		i.logger.Warning(fmt.Sprintf("解析总结 JSON 失败: %v", err))
+		return map[string]any{}
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("存在多余内容")
+		}
 		i.logger.Warning(fmt.Sprintf("解析总结 JSON 失败: %v", err))
 		return map[string]any{}
 	}
