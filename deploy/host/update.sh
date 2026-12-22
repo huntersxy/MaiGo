@@ -192,7 +192,7 @@ download() {
 ok=$skip_download
 if [ "$ok" -eq 0 ]; then
     for prefix in $MIRRORS; do
-        if download "${prefix}${asset_url}"; then
+        if download "$prefix"; then
             if [ -z "$expected_sha" ] || [ "$(sha_of "$package")" = "$expected_sha" ]; then
                 ok=1
                 break
