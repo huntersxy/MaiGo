@@ -68,7 +68,7 @@ func (r *Registry) RunEmojiCacheCleanup(ctx context.Context) (EmojiCacheCleanupR
 	if err != nil {
 		return EmojiCacheCleanupResult{}, err
 	}
-	result, err := r.cleanupUnregisteredEmojiFiles(ctx, mem, rows, fileCutoff, now)
+	result, err := r.cleanupUnregisteredEmojis(ctx, mem, rows, fileCutoff, recordCutoff, now)
 	if err != nil {
 		return result, err
 	}
@@ -77,11 +77,6 @@ func (r *Registry) RunEmojiCacheCleanup(ctx context.Context) (EmojiCacheCleanupR
 		return result, err
 	}
 	mergeEmojiCleanupResult(&result, orphan)
-	noFile, err := cleanupUnregisteredNoFileRecords(ctx, mem, rows, recordCutoff, now)
-	if err != nil {
-		return result, err
-	}
-	mergeEmojiCleanupResult(&result, noFile)
 
 	if result.Changed() {
 		zap.L().Info("表情包缓存自动清理完成",
@@ -97,11 +92,12 @@ func (r *Registry) RunEmojiCacheCleanup(ctx context.Context) (EmojiCacheCleanupR
 	return result, nil
 }
 
-// cleanupUnregisteredEmojiFiles 清理过期的未注册表情缓存文件，对齐 _cleanup_unregistered_emoji_files
-func (r *Registry) cleanupUnregisteredEmojiFiles(ctx context.Context, mem *memory.Manager, rows []memory.EmojiRecord, cutoff, now time.Time) (EmojiCacheCleanupResult, error) {
+// cleanupUnregisteredEmojis 单次扫描清理过期的未注册表情缓存文件和长期缺失原件的未禁用记录
+func (r *Registry) cleanupUnregisteredEmojis(ctx context.Context, mem *memory.Manager, rows []memory.EmojiRecord, fileCutoff, recordCutoff, now time.Time) (EmojiCacheCleanupResult, error) {
 	result := EmojiCacheCleanupResult{}
 	registeredPaths := registeredEmojiPaths(mem, rows)
 	processed := 0
+	var expiredIDs []uint
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -116,27 +112,30 @@ func (r *Registry) cleanupUnregisteredEmojiFiles(ctx context.Context, mem *memor
 		cachePath := resolveCacheEmojiPath(mem, row.FullPath)
 		fileExists := mem.EmojiRecordFileExists(&row)
 
-		if row.NoFileFlag {
-			if fileExists {
-				if err := mem.ClearEmojiNoFileFlag(ctx, row.ID); err != nil {
-					zap.L().Warn("恢复表情包文件标记失败", zap.Uint("id", row.ID), zap.Error(err))
+		if !fileExists {
+			if !row.NoFileFlag || row.FileMissingSince == nil {
+				if err := mem.MarkEmojiNoFile(ctx, row.ID); err != nil {
+					zap.L().Warn("标记表情包文件缺失失败", zap.Uint("id", row.ID), zap.Error(err))
 					continue
 				}
-				result.RestoredFileFlags++
+				result.MarkedNoFileRecords++
+				processed++
+			} else if !row.IsBanned && !row.FileMissingSince.After(recordCutoff) && row.ID != 0 {
+				expiredIDs = append(expiredIDs, row.ID)
 				processed++
 			}
 			continue
 		}
-		if !fileExists {
-			if err := mem.MarkEmojiNoFile(ctx, row.ID); err != nil {
-				zap.L().Warn("标记表情包文件缺失失败", zap.Uint("id", row.ID), zap.Error(err))
+		if row.NoFileFlag || row.FileMissingSince != nil {
+			if err := mem.ClearEmojiNoFileFlag(ctx, row.ID); err != nil {
+				zap.L().Warn("恢复表情包文件标记失败", zap.Uint("id", row.ID), zap.Error(err))
 				continue
 			}
-			result.MarkedNoFileRecords++
+			result.RestoredFileFlags++
 			processed++
 			continue
 		}
-		if emojiReferenceTime(row, now).After(cutoff) {
+		if emojiReferenceTime(row, now).After(fileCutoff) {
 			continue
 		}
 		if cachePath == "" {
@@ -163,6 +162,18 @@ func (r *Registry) cleanupUnregisteredEmojiFiles(ctx context.Context, mem *memor
 		result.RemovedBytes += info.Size()
 		result.MarkedNoFileRecords++
 		processed++
+	}
+	if len(expiredIDs) > 0 {
+		// 删除前再次核对状态，避免误删并发禁用、注册或恢复文件的记录
+		tx := mem.WithContext(ctx).GetDB().
+			Where("id IN ? AND image_type = ? AND is_registered = ? AND is_banned = ? AND no_file_flag = ? AND file_missing_since <= ?",
+				expiredIDs, schemaImageTypeEmoji, false, false, true, recordCutoff).
+			Delete(&memory.EmojiRecord{})
+		if tx.Error != nil {
+			zap.L().Warn("删除未注册无文件表情包记录失败", zap.Error(tx.Error))
+		} else {
+			result.RemovedRecords = int(tx.RowsAffected)
+		}
 	}
 	return result, nil
 }
@@ -223,53 +234,6 @@ func cleanupOrphanEmojiFiles(ctx context.Context, mem *memory.Manager, rows []me
 		return nil
 	})
 	return result, walkErr
-}
-
-// cleanupUnregisteredNoFileRecords 删除长期无文件的未注册记录，对齐 _cleanup_unregistered_no_file_records
-func cleanupUnregisteredNoFileRecords(ctx context.Context, mem *memory.Manager, rows []memory.EmojiRecord, cutoff, now time.Time) (EmojiCacheCleanupResult, error) {
-	result := EmojiCacheCleanupResult{}
-	processed := 0
-	for _, row := range rows {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		if processed >= emojiCleanupBatchSize {
-			break
-		}
-		if row.IsRegistered {
-			continue
-		}
-		if mem.EmojiRecordFileExists(&row) {
-			if row.NoFileFlag {
-				if err := mem.ClearEmojiNoFileFlag(ctx, row.ID); err != nil {
-					zap.L().Warn("恢复表情包文件标记失败", zap.Uint("id", row.ID), zap.Error(err))
-					continue
-				}
-				result.RestoredFileFlags++
-				processed++
-			}
-			continue
-		}
-		if !row.NoFileFlag {
-			if err := mem.MarkEmojiNoFile(ctx, row.ID); err != nil {
-				zap.L().Warn("标记表情包文件缺失失败", zap.Uint("id", row.ID), zap.Error(err))
-				continue
-			}
-			result.MarkedNoFileRecords++
-			processed++
-			continue
-		}
-		if emojiReferenceTime(row, now).After(cutoff) {
-			continue
-		}
-		if err := mem.DeleteEmojiRecord(ctx, row.ID); err != nil {
-			zap.L().Warn("删除未注册无文件表情包记录失败", zap.Uint("id", row.ID), zap.Error(err))
-			continue
-		}
-		result.RemovedRecords++
-		processed++
-	}
-	return result, nil
 }
 
 // registeredEmojiPaths 已注册表情的真实路径集合，对齐 _get_registered_emoji_paths

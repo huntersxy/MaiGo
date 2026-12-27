@@ -311,10 +311,6 @@ type importJournal struct {
 	Files []importJournalFile `json:"files"`
 }
 
-func importJournalPath(bot BotRecord) string {
-	return filepath.Join(bot.Directory, "temp", "data-import", "transaction.json")
-}
-
 // recoverImport 按日志把被替换的文件恢复原状
 func recoverImport(bot BotRecord, host string) error {
 	journalPath := importJournalPath(bot)
@@ -531,6 +527,19 @@ func importArchive(bot BotRecord, host string, service *TransferService, archive
 		}
 	}
 	if stagedCatalog != "" {
+		registry := NewRegistry(filepath.Dir(host))
+		if others, listErr := registry.ListBots(); listErr != nil {
+			return listErr
+		} else {
+			for _, other := range others {
+				if other.BotID == bot.BotID {
+					continue
+				}
+				if blocker := pendingImportError(other); blocker != "" {
+					return errors.New(blocker)
+				}
+			}
+		}
 		original, err := os.ReadFile(catalog)
 		if err != nil {
 			return err

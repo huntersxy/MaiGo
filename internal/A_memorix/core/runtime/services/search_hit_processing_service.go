@@ -246,6 +246,7 @@ func (s *SearchHitService) FilterEpisodeHits(ctx context.Context, payload map[st
 
 // FilterUserVisibleHits 对齐 _filter_user_visible_hits
 func (s *SearchHitService) FilterUserVisibleHits(ctx context.Context, payload map[string]any) (any, error) {
+	personID := strings.TrimSpace(asString(payload["person_id"]))
 	// 迁移覆盖后保留的恢复记录不参与检索，包括启用全局记忆共享时。
 	rawHits := searchHitList(payload["hits"])
 	hits := make([]map[string]any, 0, len(rawHits))
@@ -259,11 +260,7 @@ func (s *SearchHitService) FilterUserVisibleHits(ctx context.Context, payload ma
 		}
 		hits = append(hits, item)
 	}
-	step, err := s.FilterFactParagraphHits(ctx, map[string]any{"hits": hits})
-	if err != nil {
-		return nil, err
-	}
-	episodeValue, err := s.FilterEpisodeHits(ctx, map[string]any{"hits": step})
+	episodeValue, err := s.FilterEpisodeHits(ctx, map[string]any{"hits": hits})
 	if err != nil {
 		return nil, err
 	}
@@ -275,8 +272,12 @@ func (s *SearchHitService) FilterUserVisibleHits(ctx context.Context, payload ma
 	if err != nil {
 		return nil, err
 	}
+	step, err := s.FilterFactParagraphHits(ctx, map[string]any{"hits": effectiveValue, "person_id": personID})
+	if err != nil {
+		return nil, err
+	}
 	out := make([]map[string]any, 0)
-	for _, hit := range searchHitList(effectiveValue) {
+	for _, hit := range searchHitList(step) {
 		if _, ok := hit["metadata"]; ok {
 			next := cloneAnyMap(hit)
 			next["metadata"] = utils.VisibleFactMetadata(utils.CoerceMetadataDict(hit["metadata"]))
@@ -292,8 +293,18 @@ func (s *SearchHitService) FilterUserVisibleHits(ctx context.Context, payload ma
 func (s *SearchHitService) FilterFactParagraphHits(ctx context.Context, payload map[string]any) (any, error) {
 	store := s.store()
 	hits := searchHitList(payload["hits"])
+	personID := strings.TrimSpace(asString(payload["person_id"]))
 	if store == nil {
-		return hits, nil
+		if personID != "" {
+			return []map[string]any{}, nil
+		}
+		filtered := make([]map[string]any, 0, len(hits))
+		for _, hit := range hits {
+			if len(storage.PersonAttributionBindings(hit)) == 0 {
+				filtered = append(filtered, hit)
+			}
+		}
+		return filtered, nil
 	}
 	paragraphHashes := make([]string, 0)
 	relationHashes := make([]string, 0)
@@ -327,34 +338,57 @@ func (s *SearchHitService) FilterFactParagraphHits(ctx context.Context, payload 
 	}
 	result := make([]map[string]any, 0, len(hits))
 	for _, hit := range hits {
+		hitType := asString(hit["type"])
+		if personID != "" && hitType != "paragraph" && hitType != "episode" && hitType != "relation" {
+			continue
+		}
 		hashValue := asString(hit["hash"])
-		switch asString(hit["type"]) {
+		switch hitType {
 		case "paragraph":
-			if paragraph, ok := paragraphs[hashValue]; ok {
-				if s.deps.ProjectFactParagraph == nil {
-					result = append(result, hit)
-					continue
-				}
-				projected, err := s.deps.ProjectFactParagraph(paragraph)
-				if err != nil {
-					return nil, err
-				}
-				if projected == nil {
-					continue
-				}
-				next := cloneAnyMap(hit)
-				next["content"] = projected["content"]
-				next["metadata"] = projected["metadata"]
-				result = append(result, next)
+			paragraph, ok := paragraphs[hashValue]
+			if !ok {
 				continue
 			}
+			if s.deps.ProjectFactParagraph == nil {
+				if personID != "" {
+					people := storage.PersonAttributionBindings(paragraph)
+					if len(people) == 0 || !searchContainsString(people, personID) {
+						continue
+					}
+				}
+				result = append(result, hit)
+				continue
+			}
+			projected, err := s.deps.ProjectFactParagraph(paragraph)
+			if err != nil {
+				return nil, err
+			}
+			if projected == nil {
+				continue
+			}
+			if personID != "" {
+				people := storage.PersonAttributionBindings(paragraph)
+				if !searchContainsString(people, personID) {
+					continue
+				}
+			}
+			next := cloneAnyMap(hit)
+			next["content"] = projected["content"]
+			next["metadata"] = projected["metadata"]
+			result = append(result, next)
+			continue
 		case "relation":
-			if rows := relationParagraphs[hashValue]; len(rows) > 0 {
+			rows := relationParagraphs[hashValue]
+			if len(storage.PersonAttributionBindings(hit)) > 0 || (personID != "" && len(rows) == 0) {
+				continue
+			}
+			if len(rows) > 0 {
 				if s.deps.FactRelationHasSupport == nil {
 					result = append(result, hit)
 					continue
 				}
 				supported := false
+				safeForRecall := false
 				for _, row := range rows {
 					ok, err := s.deps.FactRelationHasSupport(hashValue, row)
 					if err != nil {
@@ -362,13 +396,68 @@ func (s *SearchHitService) FilterFactParagraphHits(ctx context.Context, payload 
 					}
 					if ok {
 						supported = true
-						break
+						if !storage.UntrackedSummary(row) {
+							safeForRecall = true
+							break
+						}
 					}
 				}
 				if !supported {
 					continue
 				}
+				next := cloneAnyMap(hit)
+				meta := utils.CoerceMetadataDict(next["metadata"])
+				meta["summary_subjects_recorded"] = safeForRecall
+				next["metadata"] = meta
+				result = append(result, next)
+				continue
 			}
+		case "episode":
+			meta := utils.CoerceMetadataDict(hit["metadata"])
+			if len(storage.PersonAttributionBindings(hit)) > 0 {
+				continue
+			}
+			links, qErr := store.Query("SELECT paragraph_hash FROM episode_paragraphs WHERE episode_id=? LIMIT 33", asString(hit["episode_id"]))
+			if qErr != nil || len(links) > 32 {
+				continue
+			}
+			linkedHashes := make([]string, 0, len(links))
+			for _, link := range links {
+				if h := strings.TrimSpace(asString(link["paragraph_hash"])); h != "" {
+					linkedHashes = append(linkedHashes, h)
+				}
+			}
+			linked, gErr := store.GetParagraphsByHashes(linkedHashes)
+			if gErr != nil || len(links) != len(linked) {
+				continue
+			}
+			if len(linked) == 0 && (len(asList(meta["participants"])) > 0 || personID != "") {
+				continue
+			}
+			visible := true
+			hasUntracked := false
+			for _, row := range linked {
+				if storage.UntrackedSummary(row) {
+					hasUntracked = true
+				}
+				if personID == "" && len(storage.PersonAttributionBindings(row)) > 0 {
+					visible = false
+					break
+				}
+				if personID != "" && !searchContainsString(storage.PersonAttributionBindings(row), personID) {
+					visible = false
+					break
+				}
+			}
+			if !visible {
+				continue
+			}
+			next := cloneAnyMap(hit)
+			nextMeta := cloneAnyMap(meta)
+			nextMeta["summary_subjects_recorded"] = len(linked) > 0 && !hasUntracked
+			next["metadata"] = nextMeta
+			result = append(result, next)
+			continue
 		}
 		result = append(result, hit)
 	}
@@ -1546,19 +1635,12 @@ func (s *SearchHitService) FilterHits(ctx context.Context, payload map[string]an
 	filtered := make([]map[string]any, 0)
 	for _, item := range hits {
 		metadata := asMap(item["metadata"])
-		matched := false
 		for _, itemID := range stringTokens(metadata["person_ids"]) {
 			if itemID == personID {
-				matched = true
+				filtered = append(filtered, item)
 				break
 			}
 		}
-		if matched || strings.Contains(asString(item["content"]), personID) {
-			filtered = append(filtered, item)
-		}
-	}
-	if len(filtered) == 0 {
-		return hits, nil
 	}
 	return filtered, nil
 }

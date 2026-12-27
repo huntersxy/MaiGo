@@ -111,7 +111,7 @@ func collectBundleStringTokens(value any, out map[string]struct{}) {
 func (s *BundleAdminService) remapFullState(tables map[string][]map[string]any, packageID, installationID, scopeType, chatID string, originalChatIDs map[string]struct{}) map[string][]map[string]any {
 	for _, paragraph := range tables["paragraphs"] {
 		paragraph["vector_index"] = nil
-		metadata := jsonObjectAny(paragraph["metadata"])
+		metadata := stripInstallationChatMetadata(paragraph["metadata"])
 		metadata["scope_type"] = scopeType
 		metadata["knowledge_package_id"] = packageID
 		metadata["knowledge_package_installation_id"] = installationID

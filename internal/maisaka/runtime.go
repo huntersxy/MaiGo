@@ -344,8 +344,9 @@ type Runtime struct {
 	engine    *ReasoningEngine
 	scheduler *turn_trigger.MessageTurnScheduler
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	mainLoopWG sync.WaitGroup
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 // NewRuntime 创建会话级运行时

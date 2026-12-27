@@ -4,9 +4,19 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
 )
+
+// ReportedAttemptUsage 记录单次尝试中供应商已上报的 token 用量与开始时间，
+// 供失败、截断或中断时按该次开始时间结算分时费用。
+type ReportedAttemptUsage struct {
+	StartedAt time.Time
+	Usage     *schema.TokenUsage
+	Details   *TokenUsageDetails
+}
 
 // AttemptRecorder 同一逻辑请求内的尝试与快照路径。
 //
@@ -25,6 +35,7 @@ type AttemptRecorder struct {
 	sessionID     string
 	snapshotPath  string
 	attempts      []map[string]any
+	reportedUsage *ReportedAttemptUsage
 }
 
 type attemptContextKey struct{}
@@ -158,4 +169,30 @@ func (r *AttemptRecorder) SetSnapshotPath(path string) {
 	if r.snapshotPath == "" {
 		r.snapshotPath = path
 	}
+}
+
+// SetReportedUsage 记录当前尝试已上报的用量快照
+func (r *AttemptRecorder) SetReportedUsage(startedAt time.Time, usage *schema.TokenUsage, details *TokenUsageDetails) {
+	if r == nil || usage == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reportedUsage = &ReportedAttemptUsage{
+		StartedAt: startedAt,
+		Usage:     usage,
+		Details:   details,
+	}
+}
+
+// TakeReportedUsage 取出并清空当前尝试已上报的用量快照
+func (r *AttemptRecorder) TakeReportedUsage() *ReportedAttemptUsage {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.reportedUsage
+	r.reportedUsage = nil
+	return out
 }

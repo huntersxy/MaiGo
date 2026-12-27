@@ -10,6 +10,9 @@ import (
 // MaxStoredResultsPerSession 每个聊天最多暂存的原始结果条数，超出后丢弃最早的
 const MaxStoredResultsPerSession = 20
 
+// MaxStoredResultBytes 单条暂存结果的最大 UTF-8 字节数
+const MaxStoredResultBytes = 512 * 1024
+
 // StoredToolResult 一条暂存的工具原始结果
 type StoredToolResult struct {
 	ResultID  string
@@ -43,6 +46,7 @@ func (s *ToolResultStore) Save(sessionID, toolName, content string) string {
 	nextIndex := s.nextIndexBySession[sessionID] + 1
 	s.nextIndexBySession[sessionID] = nextIndex
 	resultID := fmt.Sprintf("r%d", nextIndex)
+	content = limitToolResultContentUTF8(content, MaxStoredResultBytes)
 	s.resultsBySession[sessionID] = append(s.resultsBySession[sessionID], StoredToolResult{
 		ResultID:  resultID,
 		ToolName:  toolName,
@@ -67,4 +71,34 @@ func (s *ToolResultStore) Get(sessionID, resultID string) (StoredToolResult, boo
 		}
 	}
 	return StoredToolResult{}, false
+}
+
+// limitToolResultContentUTF8 按完整 UTF-8 字符边界截断内容，避免产出无效字节序列
+func limitToolResultContentUTF8(content string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(content) <= maxBytes {
+		return content
+	}
+	start := maxBytes - 1
+	for start > 0 && (content[start]&0xC0) == 0x80 {
+		start--
+	}
+	lead := content[start]
+	var charLen int
+	switch {
+	case lead < 0x80:
+		charLen = 1
+	case lead < 0xE0:
+		charLen = 2
+	case lead < 0xF0:
+		charLen = 3
+	default:
+		charLen = 4
+	}
+	if start+charLen <= maxBytes {
+		return content[:maxBytes]
+	}
+	return content[:start]
 }

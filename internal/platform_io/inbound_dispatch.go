@@ -7,9 +7,8 @@ import (
 	"go.uber.org/zap"
 )
 
-// scheduleInboundDispatch 把已通过路由与去重的入站消息交给后台任务执行
-// 对齐 Python PlatformIOManager._schedule_inbound_dispatch 的 create_task 语义
-func (m *Manager) scheduleInboundDispatch(ctx context.Context, envelope InboundMessageEnvelope, dispatcher InboundDispatcher) bool {
+// scheduleInboundDispatch 把已通过路由与去重的入站消息交给后台任务执行，仅在分发成功后标记已见
+func (m *Manager) scheduleInboundDispatch(ctx context.Context, envelope InboundMessageEnvelope, dispatcher InboundDispatcher, dedupeKey string) bool {
 	m.inboundMu.Lock()
 	if m.inboundStopping || m.inboundCtx == nil {
 		m.inboundMu.Unlock()
@@ -17,6 +16,7 @@ func (m *Manager) scheduleInboundDispatch(ctx context.Context, envelope InboundM
 	}
 	m.inboundWG.Add(1)
 	managerCtx := m.inboundCtx
+	dedupe := m.deduplicator
 	m.inboundMu.Unlock()
 
 	taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -31,10 +31,16 @@ func (m *Manager) scheduleInboundDispatch(ctx context.Context, envelope InboundM
 					append(inboundDispatchLogFields(envelope), zap.Any("panic", recovered), zap.ByteString("stack", debug.Stack()))...)
 			}
 		}()
-		if err := dispatcher(taskCtx, envelope); err != nil && managerCtx.Err() == nil {
-			// Stop 取消在途任务时与 Python 对 cancelled 任务不记录 exception 对齐
-			zap.L().Error("Platform IO 入站消息后台分发失败",
-				append(inboundDispatchLogFields(envelope), zap.Error(err))...)
+		err := dispatcher(taskCtx, envelope)
+		if err != nil {
+			if managerCtx.Err() == nil {
+				zap.L().Error("Platform IO 入站消息后台分发失败",
+					append(inboundDispatchLogFields(envelope), zap.Error(err))...)
+			}
+			return
+		}
+		if dedupeKey != "" && dedupe != nil {
+			dedupe.MarkSeen(dedupeKey)
 		}
 	}()
 	return true

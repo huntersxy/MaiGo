@@ -255,6 +255,7 @@ func (r *Router) modelConfigFromProfile(profile modelprofiles.Profile) (ModelCon
 			cfg.CachePriceIn = info.CachePriceIn
 			cfg.PriceOut = info.PriceOut
 			cfg.PricePeriods = modelPricePeriods(info.PricePeriods)
+			cfg.PriceExcludedDates = append([]string(nil), info.PriceExcludedDates...)
 		}
 	}
 	return cfg, nil

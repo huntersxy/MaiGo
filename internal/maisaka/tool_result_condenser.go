@@ -16,6 +16,7 @@ const PlannerThoughtMaxChars = 800
 
 // toolResultCondenseExcludedToolNames 结果本身就是控制信号或已整理结论的工具
 var toolResultCondenseExcludedToolNames = map[string]struct{}{
+	"query_memory":         {},
 	"read_tool_result":     {},
 	"reply":                {},
 	"subagent":             {},

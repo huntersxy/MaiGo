@@ -29,8 +29,9 @@ type ImageRecord struct {
 	IsRegistered bool       `gorm:"column:is_registered;not null;default:false" json:"is_registered"`
 	IsBanned     bool       `gorm:"column:is_banned;not null;default:false" json:"is_banned"`
 	IsLocked     bool       `gorm:"column:is_locked;not null;default:false" json:"is_locked"`
-	NoFileFlag   bool       `gorm:"column:no_file_flag;not null;default:false" json:"no_file_flag"`
-	RecordTime   time.Time  `gorm:"column:record_time;index;not null" json:"record_time"`
+	NoFileFlag       bool       `gorm:"column:no_file_flag;not null;default:false" json:"no_file_flag"`
+	FileMissingSince *time.Time `gorm:"column:file_missing_since" json:"file_missing_since,omitempty"`
+	RecordTime       time.Time  `gorm:"column:record_time;index;not null" json:"record_time"`
 	RegisterTime *time.Time `gorm:"column:register_time" json:"register_time,omitempty"`
 	LastUsedTime *time.Time `gorm:"column:last_used_time" json:"last_used_time,omitempty"`
 	VLMProcessed bool       `gorm:"column:vlm_processed;not null;default:false" json:"vlm_processed"`

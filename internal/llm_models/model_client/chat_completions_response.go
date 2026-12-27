@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/schema"
@@ -183,11 +184,27 @@ type chatBlockFunction struct {
 
 var chatTrailingCommaPattern = regexp.MustCompile(`,(\s*[}\]])`)
 
+// toolTruncationReason 只有明确正常结束的响应可以产生工具调用；缺失结束帧时保留诊断原因
+func toolTruncationReason(finishReason string) string {
+	switch finishReason {
+	case "stop", "tool_calls", "function_call":
+		return ""
+	default:
+		return fmt.Sprintf("工具调用未完整结束，finish_reason=%q", finishReason)
+	}
+}
+
 // parseResponse 非流式解析，对齐 _default_normal_response_parser
-func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int) (*schema.AgenticMessage, error) {
+func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int, recorder *snapshotAttemptRecorder, started time.Time) (*schema.AgenticMessage, error) {
 	var response chatCompletionResponse
 	if err := sonic.Unmarshal(raw, &response); err != nil {
 		return nil, &ParseError{Message: "解析 OpenAI 兼容响应失败", Err: err}
+	}
+	if recorder != nil && response.Usage != nil {
+		details := chatUsageDetails(response.Usage)
+		if tokenUsage := chatTokenUsage(response.Usage, details); tokenUsage != nil {
+			recorder.SetReportedUsage(started, tokenUsage, details)
+		}
 	}
 	if len(response.Choices) == 0 {
 		return nil, &EmptyResponseError{Message: "响应解析失败，choices 为空或缺失"}
@@ -197,13 +214,17 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int) (*sche
 		return nil, &EmptyResponseError{Message: "响应解析失败，choices 为空或缺失"}
 	}
 	message := choice.Message
+	truncationReason := toolTruncationReason(choice.FinishReason)
+	if truncationReason != "" && len(message.ToolCalls) > 0 {
+		return nil, &ParseError{Message: truncationReason}
+	}
 
 	messageContent, hasMessageContent := chatRawString(message.Content)
 	var blockReasoning, blockContent string
 	var blockCalls []*schema.FunctionToolCall
 	if !hasMessageContent {
 		if blocks, ok := chatRawContentBlocks(message.Content); ok {
-			parsedReasoning, parsedContent, parsedCalls, err := c.parseContentBlocks(blocks)
+			parsedReasoning, parsedContent, parsedCalls, err := c.parseContentBlocks(blocks, truncationReason)
 			if err != nil {
 				return nil, err
 			}
@@ -253,11 +274,15 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int) (*sche
 		blocks = append(blocks, chatToolCallBlock(call, source))
 	}
 	blocks = attachChatReasoningReplay(blocks, c.reasoningScope, nativeReasoning)
-	return &schema.AgenticMessage{
+	out := &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
 		ResponseMeta:  chatResponseMeta(response.Usage),
-	}, nil
+	}
+	if truncationReason != "" {
+		out.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+	}
+	return out, nil
 }
 
 // nativeReasoning 对齐 _extract_reasoning_content：先读 reasoning_key，再回退 reasoning
@@ -276,7 +301,7 @@ func (c *chatCompletionsClient) nativeReasoning(reasoningContent, reasoning json
 }
 
 // parseContentBlocks 对齐 _extract_content_blocks
-func (c *chatCompletionsClient) parseContentBlocks(blocks []chatContentBlock) (string, string, []*schema.FunctionToolCall, error) {
+func (c *chatCompletionsClient) parseContentBlocks(blocks []chatContentBlock, truncationReason string) (string, string, []*schema.FunctionToolCall, error) {
 	reasoningParts := make([]string, 0, len(blocks))
 	contentParts := make([]string, 0, len(blocks))
 	calls := make([]*schema.FunctionToolCall, 0)
@@ -288,6 +313,9 @@ func (c *chatCompletionsClient) parseContentBlocks(blocks []chatContentBlock) (s
 				reasoningParts = append(reasoningParts, text)
 			}
 		case "tool_use", "tool_call", "function_call":
+			if truncationReason != "" {
+				return "", "", nil, &ParseError{Message: truncationReason}
+			}
 			name := block.callName()
 			if name == "" {
 				return "", "", nil, &ParseError{Message: "响应解析失败，content block 工具调用缺少 name 字段。"}

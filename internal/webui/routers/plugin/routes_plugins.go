@@ -46,7 +46,6 @@ func mountPluginMarketRoutes(pr chi.Router, d Deps) {
 	// 版本、Git 与图标（对齐 routers/plugin/repository.py 与 icon_routes.py）
 	pr.Get("/version", d.handlePluginVersion)
 	pr.Get("/git-status", d.handlePluginGitStatus)
-	pr.Post("/clone", d.handlePluginClone)
 	pr.Get("/icon/{plugin_id}", d.handlePluginLocalIcon)
 	pr.Get("/market-icon", d.handlePluginMarketIcon)
 	// 插件声明式 WebUI（对齐 routers/plugin/webui_extensions.py）

@@ -17,3 +17,5 @@ A_Memorix 的 SQLite 事务在 Go 中独占一条池连接。事务内调用其�
 
 
 主库与记忆库使用不同的连接上限，见[内存分析](memory-optimization.md)。话题图的数值、并发和重建边界见[检索说明](topic-graph-parity.md)。
+
+- **双向量池 SQ8 缓存与话题图离线快照**：`embedding.paragraph_index_cache_mib`、`embedding.graph_index_cache_mib`、`retrieval.topic_index_snapshot`、`retrieval.topic_build_scratch_dir` 已纳入配置定义、校验与运行时接线；Go 侧保留现有内存向量扫描与话题图构建实现，尚未引入独立磁盘分页 SQ8 索引及离线 `.topic-index.npz` 快照生成器。

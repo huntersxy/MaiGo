@@ -171,11 +171,18 @@ func (p *RemotePeer) Close(reason string) {
 	if p == nil || p.closed.Swap(true) {
 		return
 	}
+	p.swapSkinAssets(nil, false)
 	_ = p.conn.Close(websocket.StatusPolicyViolation, truncateCloseReason(reason))
 }
 
 // MarkDisconnected 标记对端已断开
-func (p *RemotePeer) MarkDisconnected() { p.closed.Store(true) }
+func (p *RemotePeer) MarkDisconnected() {
+	if p == nil {
+		return
+	}
+	p.closed.Store(true)
+	p.swapSkinAssets(nil, false)
+}
 
 func truncateCloseReason(reason string) string {
 	if len(reason) <= 35 {

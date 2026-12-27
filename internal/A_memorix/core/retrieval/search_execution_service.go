@@ -18,21 +18,24 @@ import (
 
 // SearchExecutionRequest 对齐 SearchExecutionRequest 数据类
 type SearchExecutionRequest struct {
-	Caller        string
-	StreamID      *string
-	GroupID       *string
-	UserID        *string
-	QueryType     string
-	Query         string
-	TopK          *int
-	CandidateTopK *int
-	TimeFrom      *string
-	TimeTo        *string
-	Person        *string
-	Source        *string
-	UseThreshold  *bool
-	EnablePPR     *bool
-	Scope         *RetrievalScope
+	Caller          string
+	StreamID        *string
+	GroupID         *string
+	UserID          *string
+	QueryType       string
+	Query           string
+	TopK            *int
+	CandidateTopK   *int
+	TimeFrom        *string
+	TimeTo          *string
+	Person          *string
+	Source          *string
+	UseThreshold    *bool
+	EnablePPR       *bool
+	Scope           *RetrievalScope
+	Purpose         string
+	InstallationIDs []string
+	PolicyKey       string
 }
 
 // NewSearchExecutionRequest 返回与 Python 默认值一致的请求
@@ -280,10 +283,13 @@ func searchBuildRequestKey(
 		"person":          searchSanitize(request.Person),
 		"source":          searchSanitize(request.Source),
 		"scope":           searchScopeIdentity(request.Scope),
-		"top_k":           topK,
-		"candidate_top_k": resolvedCandidate,
-		"use_threshold":   request.useThreshold(),
-		"enable_ppr":      request.enablePPR(),
+		"top_k":            topK,
+		"candidate_top_k":  resolvedCandidate,
+		"use_threshold":    request.useThreshold(),
+		"enable_ppr":       request.enablePPR(),
+		"purpose":          request.Purpose,
+		"installation_ids": request.InstallationIDs,
+		"policy_key":       request.PolicyKey,
 	}
 	text, err := utils.PyJSONMarshal(payload)
 	if err != nil {
@@ -366,6 +372,10 @@ func ExecuteSearch(
 			Temporal:  temporal,
 			EnablePPR: searchBoolPtr(request.enablePPR()),
 			Scope:     request.Scope,
+		}
+		if request.Purpose == "knowledge" || request.PolicyKey == KnowledgePolicy.Key {
+			policy := KnowledgePolicy
+			options.Policy = &policy
 		}
 		retrieved, retrieveErr := retriever.Retrieve(ctx, query, options)
 		if retrieveErr != nil {

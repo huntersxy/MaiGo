@@ -460,6 +460,11 @@ func chatMigrationTOMLValue(value any) string {
 
 // ReplaceChatMigrationConfig 预览后配置未变化时原子替换
 func ReplaceChatMigrationConfig(path, expected, content string) error {
+	return ReplaceChatMigrationConfigWithHook(path, expected, content, nil)
+}
+
+// ReplaceChatMigrationConfigWithHook 在确认配置版本后执行 beforeWrite 回调并原子替换
+func ReplaceChatMigrationConfigWithHook(path, expected, content string, beforeWrite func() error) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -467,6 +472,31 @@ func ReplaceChatMigrationConfig(path, expected, content string) error {
 	if MigrationDigest(string(raw)) != expected {
 		return fmt.Errorf("配置在预览后发生变化，请重新预览")
 	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return err
+		}
+	}
+	return writeChatMigrationFileAtomic(path, content)
+}
+
+// RestoreChatMigrationConfig 仅撤销本次迁移的配置写入，保留之后由其他操作保存的配置
+func RestoreChatMigrationConfig(path, original, rendered string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	current := string(raw)
+	if current == original {
+		return nil
+	}
+	if current != rendered {
+		return fmt.Errorf("迁移写入后配置又被修改，请核对并还原迁移前的配置后重试恢复")
+	}
+	return writeChatMigrationFileAtomic(path, original)
+}
+
+func writeChatMigrationFileAtomic(path, content string) error {
 	temporary := path + ".chat-migration.tmp"
 	if err := os.WriteFile(temporary, []byte(content), 0o600); err != nil {
 		return err

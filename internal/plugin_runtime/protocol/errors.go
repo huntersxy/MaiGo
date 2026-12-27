@@ -50,6 +50,23 @@ func (e *RPCError) ToMap() map[string]any {
 	}
 }
 
+// RetryableInbound 报告带去重键的入站投递遇到此错误时是否应保留进度并原键重投
+func (e *RPCError) RetryableInbound() bool {
+	if e == nil {
+		return false
+	}
+	switch e.Code {
+	case ErrorCodeBackPressure,
+		ErrorCodeHostOverloaded,
+		ErrorCodeReloadInProgress,
+		ErrorCodeShuttingDown,
+		ErrorCodeTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
 func RPCErrorFromMap(data map[string]any) *RPCError {
 	code := ErrorCodeUnknown
 	if raw, ok := data["code"].(string); ok && raw != "" {

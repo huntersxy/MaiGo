@@ -6,6 +6,9 @@
 package utils
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +17,16 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 )
+
+// ConfigRevision 计算配置内容的 SHA-256 摘要，用于乐观并发校验
+func ConfigRevision(value any) string {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
 
 // ReadTOMLDocument 读取 TOML 为通用 map
 func ReadTOMLDocument(path string) (map[string]any, error) {

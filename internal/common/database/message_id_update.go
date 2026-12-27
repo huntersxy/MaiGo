@@ -27,28 +27,48 @@ func (m *Manager) UpdateMessageID(ctx context.Context, oldMessageID, newMessageI
 		return nil
 	}
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 对齐 Python：新 ID 已存在则跳过，避免撞已有编号
-		var existing int64
-		if err := tx.Model(&MessageLog{}).Where("external_message_id = ?", newID).Limit(1).Count(&existing).Error; err != nil {
-			return fmt.Errorf("检查消息编号失败: %w", err)
-		}
-		if existing > 0 {
-			zap.L().Warn("消息 ID 回填时发现真实 ID 已存在，已跳过更新",
-				zap.String("old", oldID), zap.String("new", newID))
-			return nil
-		}
-		// 源消息：按 external_message_id 或 message_id 匹配
 		sourceQuery := tx.Model(&MessageLog{}).Where("external_message_id = ?", oldID)
 		if numeric, err := strconv.ParseInt(oldID, 10, 64); err == nil {
 			sourceQuery = tx.Model(&MessageLog{}).
 				Where("external_message_id = ? OR message_id = ?", oldID, numeric)
 		}
-		if err := sourceQuery.Update("external_message_id", newID).Error; err != nil {
+		var sources []MessageLog
+		if err := sourceQuery.Limit(2).Find(&sources).Error; err != nil {
+			return fmt.Errorf("查询待更新消息失败: %w", err)
+		}
+		if len(sources) == 0 {
+			return nil
+		}
+		if len(sources) > 1 {
+			zap.L().Warn("消息 ID 回填命中多条记录，已跳过更新",
+				zap.String("old", oldID), zap.String("new", newID))
+			return nil
+		}
+		source := sources[0]
+		sessionID := strings.TrimSpace(source.SessionID)
+		if sessionID == "" {
+			zap.L().Warn("消息 ID 回填缺少会话标识，已跳过更新",
+				zap.String("old", oldID), zap.String("new", newID))
+			return nil
+		}
+		var existing int64
+		if err := tx.Model(&MessageLog{}).
+			Where("session_id = ? AND external_message_id = ?", sessionID, newID).
+			Limit(1).Count(&existing).Error; err != nil {
+			return fmt.Errorf("检查消息编号失败: %w", err)
+		}
+		if existing > 0 {
+			zap.L().Warn("消息 ID 回填时发现同会话真实 ID 已存在，已跳过更新",
+				zap.String("session_id", sessionID), zap.String("old", oldID), zap.String("new", newID))
+			return nil
+		}
+		if err := tx.Model(&MessageLog{}).
+			Where("id = ?", source.ID).
+			Update("external_message_id", newID).Error; err != nil {
 			return fmt.Errorf("更新消息编号失败: %w", err)
 		}
-		// 引用消息：reply_to 指向旧编号的改指新编号
 		if err := tx.Model(&MessageLog{}).
-			Where("reply_to = ?", oldID).
+			Where("session_id = ? AND reply_to = ?", sessionID, oldID).
 			Update("reply_to", newID).Error; err != nil {
 			return fmt.Errorf("更新引用编号失败: %w", err)
 		}

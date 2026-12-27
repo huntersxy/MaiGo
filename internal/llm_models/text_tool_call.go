@@ -1095,6 +1095,13 @@ func RecoverTextToolCalls(
 	if !changed {
 		return message, nil
 	}
+	if truncationReason, _ := message.Extra["truncation_reason"].(string); truncationReason != "" {
+		for _, block := range output {
+			if block != nil && block.FunctionToolCall != nil {
+				return nil, &TextToolCallError{Message: truncationReason}
+			}
+		}
+	}
 	copied := *message
 	copied.ContentBlocks = output
 	return &copied, nil

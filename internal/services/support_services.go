@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -127,7 +128,7 @@ func NewServiceTaskResolver(tasks []TaskConfig) *ServiceTaskResolver {
 	return &ServiceTaskResolver{Tasks: append([]TaskConfig(nil), tasks...)}
 }
 
-// ResolveTaskName 空任务名取第一项，未知任务返回真实错误
+// ResolveTaskName 空任务名取排序后的第一项，未知任务返回真实错误
 func (r *ServiceTaskResolver) ResolveTaskName(taskName string) (string, error) {
 	if r == nil || len(r.Tasks) == 0 {
 		return "", errors.New("没有可用的模型配置")
@@ -136,12 +137,17 @@ func (r *ServiceTaskResolver) ResolveTaskName(taskName string) (string, error) {
 	if target == "emoji" {
 		target = "planner"
 	}
-	if target == "" {
-		return r.Tasks[0].Name, nil
-	}
+	names := make([]string, 0, len(r.Tasks))
 	for _, task := range r.Tasks {
-		if task.Name == target {
-			return task.Name, nil
+		names = append(names, task.Name)
+	}
+	sort.Strings(names)
+	if target == "" {
+		return names[0], nil
+	}
+	for _, name := range names {
+		if name == target {
+			return name, nil
 		}
 	}
 	return "", fmt.Errorf("未找到名为 `%s` 的模型配置", target)

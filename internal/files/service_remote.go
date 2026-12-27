@@ -65,7 +65,9 @@ func (s *Service) Ensure(ctx context.Context, fileRef, sessionID string, admin b
 		return Asset{}, err
 	}
 	if asset.State == "ready" {
-		_ = s.store.Touch(fileRef, sessionID, admin)
+		if nowSeconds()-asset.AccessedAt >= accessRefreshIntervalSeconds {
+			_ = s.store.Touch(fileRef, sessionID, admin)
+		}
 		return asset, nil
 	}
 	if asset.Origin != "remote" {

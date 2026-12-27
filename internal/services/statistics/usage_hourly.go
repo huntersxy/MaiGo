@@ -35,10 +35,33 @@ var (
 
 // RefreshUsageHourly 把游标之后的新记录汇总进小时表；失败不抛出，按指数退避推迟重试
 func RefreshUsageHourly(ctx context.Context, db *gorm.DB, timeBudget time.Duration) UsageHourlyState {
+	return RefreshUsageHourlyWithLock(ctx, db, timeBudget, true)
+}
+
+// RefreshUsageHourlyWithLock 与 RefreshUsageHourly 相同；waitForLock 为 false 时最多等待 50ms 拿锁
+func RefreshUsageHourlyWithLock(ctx context.Context, db *gorm.DB, timeBudget time.Duration, waitForLock bool) UsageHourlyState {
 	if db == nil {
 		return UsageHourlyState{}
 	}
-	usageHourlyRefreshMu.Lock()
+	if waitForLock {
+		usageHourlyRefreshMu.Lock()
+	} else {
+		acquired := false
+		deadline := time.Now().Add(50 * time.Millisecond)
+		for {
+			if usageHourlyRefreshMu.TryLock() {
+				acquired = true
+				break
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !acquired {
+			return UsageHourlyState{Ready: false, Cursor: 0}
+		}
+	}
 	defer usageHourlyRefreshMu.Unlock()
 
 	usageHourlyRetryMu.Lock()

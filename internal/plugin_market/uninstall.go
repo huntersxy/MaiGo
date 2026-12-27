@@ -41,10 +41,12 @@ func (s *Service) Uninstall(ctx context.Context, pluginID string) (map[string]an
 	s.reportStep("uninstall", pluginID, 30, "正在卸载运行中的插件: "+pluginName)
 	if artifact.PackageMode(pluginPath) != "" {
 		if _, err := s.unloadRuntime(ctx, runtimePluginID); err != nil {
+			s.reportProgressError("uninstall", pluginID, "卸载失败", err.Error())
 			return nil, err
 		}
-	} else {
-		s.releaseRuntimeBeforeDelete(ctx, runtimePluginID, pluginPath)
+	} else if err := s.releaseRuntimeBeforeDelete(ctx, runtimePluginID, pluginPath); err != nil {
+		s.reportProgressError("uninstall", pluginID, "卸载失败", err.Error())
+		return nil, err
 	}
 	s.reportStep("uninstall", pluginID, 45, "正在删除插件文件: "+pluginPath)
 	s.reportStep("uninstall", pluginID, 50, "正在删除 "+pluginName+"...")
@@ -65,18 +67,21 @@ func (s *Service) Uninstall(ctx context.Context, pluginID string) (map[string]an
 	}, nil
 }
 
-// releaseRuntimeBeforeDelete 对齐 _release_plugin_runtime_before_delete：运行时失败只记录警告并继续删除
-func (s *Service) releaseRuntimeBeforeDelete(ctx context.Context, runtimePluginID, pluginPath string) {
+func (s *Service) releaseRuntimeBeforeDelete(ctx context.Context, runtimePluginID, pluginPath string) error {
 	if err := writePluginDisabledForUninstall(pluginPath); err != nil {
-		zap.L().Warn("卸载前写入插件禁用配置失败，将继续删除文件",
+		zap.L().Warn("卸载前写入插件禁用配置失败，将继续尝试卸载运行时",
 			zap.String("plugin_id", runtimePluginID), zap.Error(err))
 	}
 	coordinator := s.runtimeCoordinator()
 	if coordinator == nil {
-		return
+		return nil
 	}
-	if _, err := coordinator.ReloadPluginsGlobally(ctx, []string{runtimePluginID}, "uninstall"); err != nil {
-		zap.L().Warn("插件删除前运行时卸载失败，将继续尝试删除文件",
-			zap.String("plugin_id", runtimePluginID), zap.Error(err))
+	ok, err := coordinator.ReloadPluginsGlobally(ctx, []string{runtimePluginID}, "uninstall")
+	if err != nil {
+		return conflictError("停止插件失败：%s", err.Error())
 	}
+	if !ok {
+		return conflictError("停止插件失败：运行时未完成卸载 %s", runtimePluginID)
+	}
+	return nil
 }

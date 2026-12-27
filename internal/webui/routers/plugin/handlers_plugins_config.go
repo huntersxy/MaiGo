@@ -27,7 +27,58 @@ type pluginRawConfigRequest struct {
 }
 
 type pluginConfigUpdateRequest struct {
-	Config any `json:"config"`
+	Config  any   `json:"config"`
+	Enabled *bool `json:"enabled"`
+}
+
+func collectPluginSchemaReplacePaths(schema map[string]any) [][]string {
+	sections, _ := schema["sections"].(map[string]any)
+	if len(sections) == 0 {
+		return nil
+	}
+	var paths [][]string
+	for sectionName, rawSection := range sections {
+		section, ok := rawSection.(map[string]any)
+		if !ok {
+			continue
+		}
+		fields, _ := section["fields"].(map[string]any)
+		for fieldName, rawField := range fields {
+			field, ok := rawField.(map[string]any)
+			if !ok {
+				continue
+			}
+			fieldType, _ := field["type"].(string)
+			if fieldType == "object" || fieldType == "dict" {
+				paths = append(paths, []string{sectionName, fieldName})
+			}
+		}
+	}
+	return paths
+}
+
+func mergePluginConfigWithReplace(target, patch map[string]any, prefix []string, isReplace map[string]bool) {
+	for key, val := range patch {
+		next := append(append([]string{}, prefix...), key)
+		pathKey := ""
+		for i, part := range next {
+			if i > 0 {
+				pathKey += "\x00"
+			}
+			pathKey += part
+		}
+		if patchMap, isMap := val.(map[string]any); isMap {
+			if isReplace[pathKey] {
+				target[key] = patchMap
+				continue
+			}
+			if existing, ok := target[key].(map[string]any); ok {
+				mergePluginConfigWithReplace(existing, patchMap, next, isReplace)
+				continue
+			}
+		}
+		target[key] = val
+	}
 }
 
 // handlePluginConfigBundle 对齐 GET /plugins/config/{plugin_id}/bundle
@@ -213,60 +264,103 @@ func (d Deps) handlePluginConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteValidationError(w, "请求格式错误")
 		return
 	}
-	configData := request.Config
-	patch, isObject := configData.(map[string]any)
-	if isObject {
-		normalizedPatch := normalizeDottedKeys(patch)
-		snapshot, inspectErr := d.inspectPluginConfig(r.Context(), pluginID, nil, false)
-		if inspectErr != nil {
-			writePluginRouteFailure(w, inspectErr)
-			return
-		}
-		if snapshot.ConfigError != "" {
-			httputil.WriteJSON(w, http.StatusBadRequest, map[string]any{"detail": snapshot.ConfigError})
-			return
-		}
-		if fields := virtualGeneralFieldNames(snapshot); len(fields) > 0 {
-			unfoldVirtualGeneralIntoRoot(normalizedPatch)
-		}
-		merged := copyStringAnyMap(snapshot.NormalizedConfig)
-		deepMergeMaps(merged, normalizedPatch)
-		validated, validateErr := d.validatePluginConfig(r.Context(), pluginID, merged)
-		if validateErr != nil {
-			writePluginRouteFailure(w, validateErr)
-			return
-		}
-		configData = validated
-	}
-	if _, err := backupPluginConfigFile(paths.configPath, "backup", false); err != nil {
-		writePluginRouteFailure(w, err)
+	if request.Enabled == nil && request.Config == nil {
+		httputil.WriteJSON(w, http.StatusBadRequest, map[string]any{"detail": "enabled 和 config 不能同时为空"})
 		return
 	}
-	encoded, err := toml.Marshal(configData)
-	if err != nil {
-		httputil.WriteJSON(w, http.StatusInternalServerError, map[string]any{"detail": "服务器错误: " + err.Error()})
-		return
-	}
-	if err := writePluginConfigText(paths.configPath, string(encoded)); err != nil {
-		writePluginRouteFailure(w, err)
-		return
+	var configData any
+	var replacePaths [][]string
+	if request.Config != nil {
+		configData = request.Config
+		patch, isObject := configData.(map[string]any)
+		if isObject {
+			normalizedPatch := normalizeDottedKeys(patch)
+			snapshot, inspectErr := d.inspectPluginConfig(r.Context(), pluginID, nil, false)
+			if inspectErr != nil {
+				writePluginRouteFailure(w, inspectErr)
+				return
+			}
+			if snapshot.ConfigError != "" {
+				httputil.WriteJSON(w, http.StatusBadRequest, map[string]any{"detail": snapshot.ConfigError})
+				return
+			}
+			if fields := virtualGeneralFieldNames(snapshot); len(fields) > 0 {
+				unfoldVirtualGeneralIntoRoot(normalizedPatch)
+			}
+			if request.Enabled != nil {
+				if pluginPatch, ok := normalizedPatch["plugin"].(map[string]any); ok {
+					pluginPatch["enabled"] = *request.Enabled
+				} else {
+					normalizedPatch["plugin"] = map[string]any{"enabled": *request.Enabled}
+				}
+			}
+			replacePaths = collectPluginSchemaReplacePaths(snapshot.ConfigSchema)
+			isReplace := make(map[string]bool, len(replacePaths))
+			for _, p := range replacePaths {
+				key := ""
+				for i, part := range p {
+					if i > 0 {
+						key += "\x00"
+					}
+					key += part
+				}
+				isReplace[key] = true
+			}
+			merged := copyStringAnyMap(snapshot.NormalizedConfig)
+			mergePluginConfigWithReplace(merged, normalizedPatch, nil, isReplace)
+			validated, validateErr := d.validatePluginConfig(r.Context(), pluginID, merged)
+			if validateErr != nil {
+				writePluginRouteFailure(w, validateErr)
+				return
+			}
+			configData = validated
+		}
+		if _, err := backupPluginConfigFile(paths.configPath, "backup", false); err != nil {
+			writePluginRouteFailure(w, err)
+			return
+		}
+		encoded, err := toml.Marshal(configData)
+		if err != nil {
+			httputil.WriteJSON(w, http.StatusInternalServerError, map[string]any{"detail": "服务器错误: " + err.Error()})
+			return
+		}
+		if err := writePluginConfigText(paths.configPath, string(encoded)); err != nil {
+			writePluginRouteFailure(w, err)
+			return
+		}
+	} else {
+		rawConfig, err := readPluginConfigText(paths.configPath)
+		if err != nil {
+			writePluginRouteFailure(w, err)
+			return
+		}
+		if err := writePluginConfigText(paths.configPath, setPluginEnabledText(rawConfig, *request.Enabled)); err != nil {
+			writePluginRouteFailure(w, err)
+			return
+		}
 	}
 	runtimeStatus := "stopped"
 	if d.PluginHost != nil {
 		status, syncErr := d.PluginHost.ApplyPluginConfig(r.Context(), pluginID)
 		if syncErr != nil {
-			httputil.WriteJSON(w, http.StatusInternalServerError, map[string]any{"detail": "服务器错误: " + syncErr.Error()})
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"detail": "插件状态同步失败：" + syncErr.Error()})
 			return
 		}
 		runtimeStatus = status
 	}
-	httputil.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"success":        true,
 		"message":        "配置已保存",
 		"runtime_status": runtimeStatus,
 		"note":           pluginConfigStatusNote(runtimeStatus),
-		"config":         configData,
-	})
+	}
+	if request.Config != nil {
+		resp["config"] = configData
+	}
+	if request.Enabled != nil {
+		resp["enabled"] = *request.Enabled
+	}
+	httputil.WriteJSON(w, http.StatusOK, resp)
 }
 
 // handlePluginConfigReset 对齐 POST /plugins/config/{plugin_id}/reset
@@ -286,16 +380,21 @@ func (d Deps) handlePluginConfigReset(w http.ResponseWriter, r *http.Request) {
 		writePluginRouteFailure(w, err)
 		return
 	}
-	if pluginID == chinesetypo.PluginID && d.PluginHost != nil {
-		if _, err := d.PluginHost.ApplyPluginConfig(r.Context(), pluginID); err != nil {
-			writePluginRouteFailure(w, err)
+	runtimeStatus := "stopped"
+	if d.PluginHost != nil {
+		status, syncErr := d.PluginHost.ApplyPluginConfig(r.Context(), pluginID)
+		if syncErr != nil {
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"detail": "插件状态同步失败：" + syncErr.Error()})
 			return
 		}
+		runtimeStatus = status
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"message": "配置已重置，运行时将自动刷新为默认配置",
-		"backup":  backupPath,
+		"success":        true,
+		"message":        "配置已重置",
+		"runtime_status": runtimeStatus,
+		"note":           pluginConfigStatusNote(runtimeStatus),
+		"backup":         backupPath,
 	})
 }
 
@@ -331,7 +430,6 @@ func (d Deps) handlePluginConfigToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	runtimeStatus := "stopped"
 	if d.PluginHost != nil {
-		// 对齐 Python apply_plugin_config：写盘后立即解析、加载/卸载并通知运行时
 		status, syncErr := d.PluginHost.ApplyPluginConfig(r.Context(), pluginID)
 		if syncErr != nil {
 			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"detail": "插件状态同步失败：" + syncErr.Error()})
@@ -345,7 +443,20 @@ func (d Deps) handlePluginConfigToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	message := "插件已" + statusText
 	note := "状态更改已同步到插件运行时"
-	if runtimeStatus == "stopped" {
+	switch runtimeStatus {
+	case "success":
+		message = "插件已启用"
+		note = "状态更改已同步到插件运行时"
+	case "inactive":
+		message = "插件已禁用"
+		note = "状态更改已同步到插件运行时"
+	case "pending_dependencies":
+		message = "已启用，正在准备依赖"
+		note = "宿主正在准备插件依赖，完成后自动恢复"
+	case "config_error":
+		message = "配置错误，插件业务暂停"
+		note = "请在插件设置中修正配置"
+	case "stopped":
 		message = "插件" + statusText + "配置已保存"
 		note = "运行时尚未启动"
 	}

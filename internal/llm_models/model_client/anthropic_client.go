@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,7 +22,16 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/cloudwego/eino/schema/claude"
+	"go.uber.org/zap"
 )
+
+const truncationReasonExtraKey = "truncation_reason"
+
+var anthropicCompleteStopReasons = map[string]struct{}{
+	"tool_use":      {},
+	"end_turn":      {},
+	"stop_sequence": {},
+}
 
 type anthropicClient struct {
 	cfg    ModelConfig
@@ -109,9 +121,9 @@ func (c *anthropicClient) generate(ctx context.Context, input []*schema.AgenticM
 	}
 	if err == nil {
 		var response anthropicResponse
-		response, err = c.execute(ctx, payload, stream)
+		response, err = c.execute(ctx, payload, stream, recorder, started)
 		if err == nil {
-			message, err = response.message(scope)
+			message, err = response.message(scope, payload, recorder, started)
 		}
 	}
 	if err != nil {
@@ -126,24 +138,156 @@ func (c *anthropicClient) generate(ctx context.Context, input []*schema.AgenticM
 	return message, nil
 }
 
-func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg ModelConfig, options *model.Options, format any, stream bool) (map[string]any, error) {
-	type turn struct {
-		Role    string           `json:"role"`
-		Content []map[string]any `json:"content"`
+func stripCacheControl(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if key == "cache_control" {
+				continue
+			}
+			out[key] = stripCacheControl(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = stripCacheControl(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = stripCacheControl(item)
+		}
+		return out
+	default:
+		return value
 	}
-	turns := []turn{}
+}
+
+func computePrefixSHA256(systemPrefix, toolsPrefix, messages any) string {
+	encoded, err := json.Marshal(map[string]any{
+		"system":   systemPrefix,
+		"tools":    toolsPrefix,
+		"messages": stripCacheControl(messages),
+	})
+	if err != nil {
+		return ""
+	}
+	var generic any
+	if err := json.Unmarshal(encoded, &generic); err != nil {
+		return ""
+	}
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(generic); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(buf.String())))
+	return hex.EncodeToString(sum[:])
+}
+
+type anthropicWireTurn struct {
+	Role    string           `json:"role"`
+	Content []map[string]any `json:"content"`
+}
+
+func appendAnthropicWireBlocks(turns []anthropicWireTurn, role string, blocks []map[string]any) []anthropicWireTurn {
+	if len(blocks) == 0 {
+		return turns
+	}
+	if len(turns) == 0 || turns[len(turns)-1].Role != role {
+		turns = append(turns, anthropicWireTurn{Role: role})
+	}
+	last := &turns[len(turns)-1]
+	if blocks[0]["type"] == "tool_result" {
+		index := 0
+		for index < len(last.Content) && last.Content[index]["type"] == "tool_result" {
+			index++
+		}
+		last.Content = slices.Insert(last.Content, index, blocks...)
+	} else {
+		last.Content = append(last.Content, blocks...)
+	}
+	return turns
+}
+
+func anthropicTurnMaps(turns []anthropicWireTurn) []map[string]any {
+	out := make([]map[string]any, len(turns))
+	for i, turn := range turns {
+		content := make([]map[string]any, len(turn.Content))
+		copy(content, turn.Content)
+		out[i] = map[string]any{"role": turn.Role, "content": content}
+	}
+	return out
+}
+
+func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg ModelConfig, options *model.Options, format any, stream bool) (map[string]any, error) {
+	turns := []anthropicWireTurn{}
 	system := []map[string]any{}
 	for _, item := range items {
+		if item.Type != ContextItemSystemMessage {
+			continue
+		}
+		for _, part := range item.Parts {
+			if part.Type != ContextPartText {
+				return nil, fmt.Errorf("Anthropic 不支持 system 消息中的 %s 内容", part.Type)
+			}
+			system = append(system, map[string]any{"type": "text", "text": part.Text})
+		}
+	}
+
+	var outputConfigFormat map[string]any
+	spec, err := contract.ParseResponseFormat(format)
+	if err != nil {
+		return nil, err
+	}
+	switch spec.Kind {
+	case "json_schema":
+		raw, err := json.Marshal(spec.Schema["schema"])
+		if err != nil {
+			return nil, err
+		}
+		var closed map[string]any
+		if err := json.Unmarshal(raw, &closed); err != nil {
+			return nil, err
+		}
+		closeAnthropicObjectSchemas(closed)
+		outputConfigFormat = map[string]any{"type": "json_schema", "schema": closed}
+	case "json_object":
+		system = append(system, map[string]any{"type": "text", "text": "Respond with a valid JSON object only."})
+	}
+
+	toolDefinitions, err := BuildChatToolDefinitions(options.Tools)
+	if err != nil {
+		return nil, err
+	}
+	tools := make([]map[string]any, 0, len(toolDefinitions))
+	for _, definition := range toolDefinitions {
+		tool := definition["function"].(map[string]any)
+		tools = append(tools, map[string]any{"name": tool["name"], "description": tool["description"], "input_schema": tool["parameters"]})
+	}
+
+	var prefixSystem any
+	var prefixTools any
+	prefixReady := false
+
+	for _, item := range items {
+		if item.Type == ContextItemSystemMessage {
+			continue
+		}
 		var role string
 		var blocks []map[string]any
 		switch item.Type {
-		case ContextItemSystemMessage, ContextItemUserMessage, ContextItemAssistantMessage:
+		case ContextItemUserMessage, ContextItemAssistantMessage:
 			role = string(item.Role())
 			for _, part := range item.Parts {
 				switch {
 				case part.Type == ContextPartText:
 					blocks = append(blocks, map[string]any{"type": "text", "text": part.Text})
-				case part.Type == ContextPartRefusal && role != "system":
+				case part.Type == ContextPartRefusal:
 					blocks = append(blocks, map[string]any{"type": "text", "text": part.Refusal})
 				case part.Type == ContextPartImage && role == "user":
 					blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{
@@ -152,10 +296,6 @@ func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg 
 				default:
 					return nil, fmt.Errorf("Anthropic 不支持 %s 消息中的 %s 内容", role, part.Type)
 				}
-			}
-			if role == "system" {
-				system = append(system, blocks...)
-				continue
 			}
 		case ContextItemFunctionCall:
 			if item.ToolCall == nil {
@@ -170,6 +310,18 @@ func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg 
 			if item.Replay == nil || item.Replay.Scope != scope {
 				continue
 			}
+			if item.Replay.PrefixSHA256 != "" {
+				if !prefixReady {
+					prefixSystem = stripCacheControl(system)
+					prefixTools = stripCacheControl(tools)
+					prefixReady = true
+				}
+				currentPrefix := computePrefixSHA256(prefixSystem, prefixTools, anthropicTurnMaps(turns))
+				if currentPrefix != item.Replay.PrefixSHA256 {
+					zap.L().Debug("跳过前缀已变化的 Anthropic thinking block 回放")
+					continue
+				}
+			}
 			block, err := item.Replay.Materialize()
 			if err != nil {
 				return nil, err
@@ -177,22 +329,7 @@ func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg 
 			role = "assistant"
 			blocks = []map[string]any{block}
 		}
-		if len(blocks) == 0 {
-			continue
-		}
-		if len(turns) == 0 || turns[len(turns)-1].Role != role {
-			turns = append(turns, turn{Role: role})
-		}
-		last := &turns[len(turns)-1]
-		if blocks[0]["type"] == "tool_result" {
-			index := 0
-			for index < len(last.Content) && last.Content[index]["type"] == "tool_result" {
-				index++
-			}
-			last.Content = slices.Insert(last.Content, index, blocks...)
-		} else {
-			last.Content = append(last.Content, blocks...)
-		}
+		turns = appendAnthropicWireBlocks(turns, role, blocks)
 	}
 	maxTokens := 4096
 	if options.MaxTokens != nil {
@@ -210,45 +347,20 @@ func buildAnthropicPayload(items []ContextItem, scope ContextProviderScope, cfg 
 		thinking["type"] != "adaptive" && thinking["type"] != "enabled" {
 		payload["temperature"] = *options.Temperature
 	}
-	toolDefinitions, err := BuildChatToolDefinitions(options.Tools)
-	if err != nil {
-		return nil, err
-	}
-	if len(toolDefinitions) > 0 {
-		tools := make([]map[string]any, 0, len(toolDefinitions))
-		for _, definition := range toolDefinitions {
-			tool := definition["function"].(map[string]any)
-			tools = append(tools, map[string]any{"name": tool["name"], "description": tool["description"], "input_schema": tool["parameters"]})
-		}
+	if len(tools) > 0 {
 		payload["tools"] = tools
 		if ChatToolChoiceValue(options) == "none" {
 			payload["tool_choice"] = map[string]any{"type": "none"}
 		}
 	}
-	spec, err := contract.ParseResponseFormat(format)
-	if err != nil {
-		return nil, err
-	}
-	switch spec.Kind {
-	case "json_schema":
-		raw, err := json.Marshal(spec.Schema["schema"])
-		if err != nil {
-			return nil, err
-		}
-		var closed map[string]any
-		if err := json.Unmarshal(raw, &closed); err != nil {
-			return nil, err
-		}
-		closeAnthropicObjectSchemas(closed)
+	if outputConfigFormat != nil {
 		config, _ := payload["output_config"].(map[string]any)
 		config = cloneAnyMap(config)
 		if config == nil {
 			config = map[string]any{}
 		}
-		config["format"] = map[string]any{"type": "json_schema", "schema": closed}
+		config["format"] = outputConfigFormat
 		payload["output_config"] = config
-	case "json_object":
-		system = append(system, map[string]any{"type": "text", "text": "Respond with a valid JSON object only."})
 	}
 	if len(system) > 0 {
 		payload["system"] = system
@@ -284,7 +396,7 @@ func closeAnthropicObjectSchemas(schema map[string]any) {
 	}
 }
 
-func (c *anthropicClient) execute(ctx context.Context, payload map[string]any, stream bool) (anthropicResponse, error) {
+func (c *anthropicClient) execute(ctx context.Context, payload map[string]any, stream bool, recorder *snapshotAttemptRecorder, started time.Time) (anthropicResponse, error) {
 	var response anthropicResponse
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -308,7 +420,7 @@ func (c *anthropicClient) execute(ctx context.Context, payload map[string]any, s
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			return response, &HTTPStatusError{StatusCode: resp.StatusCode, Message: truncateErrBody(raw), Op: "anthropic", RequestID: providerRequestID(resp.Header)}
 		case stream:
-			response, err = collectAnthropicStream(resp.Body)
+			response, err = collectAnthropicStream(resp.Body, recorder, started)
 		default:
 			err = json.NewDecoder(resp.Body).Decode(&response)
 		}
@@ -321,11 +433,12 @@ func (c *anthropicClient) execute(ctx context.Context, payload map[string]any, s
 	}
 	var status *HTTPStatusError
 	var parse *ParseError
+	var netErr net.Error
 	switch {
 	case errors.As(err, &status), errors.As(err, &parse):
 		return response, err
-	case errors.Is(err, context.DeadlineExceeded):
-		return response, &HTTPStatusError{StatusCode: http.StatusRequestTimeout, Message: "Anthropic Messages 请求超时", Op: "anthropic"}
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return response, &NetworkError{Message: fmt.Sprintf("Anthropic Messages 请求超时: %v", err), Err: err}
 	case resp == nil:
 		return response, &NetworkError{Err: err}
 	default:
@@ -347,7 +460,67 @@ type anthropicUsage struct {
 	CacheCreation *int `json:"cache_creation_input_tokens"`
 }
 
-func (r anthropicResponse) message(scope ContextProviderScope) (*schema.AgenticMessage, error) {
+func (u anthropicUsage) tokenUsage() (*schema.TokenUsage, *contract.TokenUsageDetails, bool) {
+	if u.Input == nil || u.Output == nil {
+		return nil, nil, false
+	}
+	details := &contract.TokenUsageDetails{PromptCacheMissTokens: *u.Input}
+	if u.CacheRead != nil {
+		details.PromptCacheHitTokens = *u.CacheRead
+	}
+	if u.CacheCreation != nil {
+		details.PromptCacheMissTokens += *u.CacheCreation
+	}
+	details.PromptCacheReported = u.CacheRead != nil || u.CacheCreation != nil
+	prompt := details.PromptCacheHitTokens + details.PromptCacheMissTokens
+	usage := &schema.TokenUsage{
+		PromptTokens: prompt, CompletionTokens: *u.Output, TotalTokens: prompt + *u.Output,
+		PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: details.PromptCacheHitTokens},
+	}
+	return usage, details, true
+}
+
+func (r anthropicResponse) message(scope ContextProviderScope, requestPayload map[string]any, recorder *snapshotAttemptRecorder, started time.Time) (*schema.AgenticMessage, error) {
+	if tokenUsage, details, ok := r.Usage.tokenUsage(); ok && recorder != nil {
+		recorder.SetReportedUsage(started, tokenUsage, details)
+	}
+	truncationReason := ""
+	if _, complete := anthropicCompleteStopReasons[r.StopReason]; !complete {
+		truncationReason = fmt.Sprintf("Anthropic 工具调用未完整结束，stop_reason=%s", r.StopReason)
+	}
+	var prefixSystem any
+	var prefixTools any
+	var prefixTurns []anthropicWireTurn
+	trackPrefix := false
+	if requestPayload != nil {
+		for _, block := range r.Content {
+			kind, _ := block["type"].(string)
+			if kind == "thinking" || kind == "redacted_thinking" {
+				trackPrefix = true
+				break
+			}
+		}
+		if trackPrefix {
+			if rawSystem, ok := requestPayload["system"]; ok {
+				prefixSystem = stripCacheControl(rawSystem)
+			} else {
+				prefixSystem = []any{}
+			}
+			if rawTools, ok := requestPayload["tools"]; ok {
+				prefixTools = stripCacheControl(rawTools)
+			} else {
+				prefixTools = []any{}
+			}
+			if rawTurns, ok := requestPayload["messages"].([]anthropicWireTurn); ok {
+				prefixTurns = make([]anthropicWireTurn, len(rawTurns))
+				for i, turn := range rawTurns {
+					content := make([]map[string]any, len(turn.Content))
+					copy(content, turn.Content)
+					prefixTurns[i] = anthropicWireTurn{Role: turn.Role, Content: content}
+				}
+			}
+		}
+	}
 	message := &schema.AgenticMessage{Role: schema.AgenticRoleTypeAssistant}
 	for _, block := range r.Content {
 		switch block["type"] {
@@ -358,13 +531,26 @@ func (r anthropicResponse) message(scope ContextProviderScope) (*schema.AgenticM
 					part.Extra = map[string]any{"provider_refusal": true}
 				}
 				message.ContentBlocks = append(message.ContentBlocks, part)
+				if trackPrefix {
+					prefixTurns = appendAnthropicWireBlocks(prefixTurns, "assistant", []map[string]any{{"type": "text", "text": text}})
+				}
 			}
 		case "thinking", "redacted_thinking":
 			text, _ := block["thinking"].(string)
 			part := schema.NewContentBlock(&schema.Reasoning{Text: text})
-			part.Extra = providerReasoningReplayExtra(scope, block)
+			replayExtra := providerReasoningReplayExtra(scope, block)
+			if trackPrefix {
+				if hash := computePrefixSHA256(prefixSystem, prefixTools, anthropicTurnMaps(prefixTurns)); hash != "" {
+					replayExtra["prefix_sha256"] = hash
+				}
+				prefixTurns = appendAnthropicWireBlocks(prefixTurns, "assistant", []map[string]any{block})
+			}
+			part.Extra = map[string]any{chatReasoningReplayExtraKey: replayExtra}
 			message.ContentBlocks = append(message.ContentBlocks, part)
 		case "tool_use":
+			if truncationReason != "" {
+				return nil, &ParseError{Message: truncationReason}
+			}
 			id, _ := block["id"].(string)
 			name, _ := block["name"].(string)
 			input, _ := block["input"].(map[string]any)
@@ -376,35 +562,35 @@ func (r anthropicResponse) message(scope ContextProviderScope) (*schema.AgenticM
 				return nil, err
 			}
 			message.ContentBlocks = append(message.ContentBlocks, schema.NewContentBlock(&schema.FunctionToolCall{CallID: id, Name: name, Arguments: string(args)}))
+			if trackPrefix {
+				prefixTurns = appendAnthropicWireBlocks(prefixTurns, "assistant", []map[string]any{{
+					"type": "tool_use", "id": id, "name": name, "input": input,
+				}})
+			}
 		}
 	}
 	if len(message.ContentBlocks) == 0 {
 		return nil, &EmptyResponseError{Message: "Anthropic Messages 响应为空（" + r.StopReason + "）"}
 	}
-	if r.Usage.Input == nil || r.Usage.Output == nil {
+	if truncationReason != "" {
+		if message.Extra == nil {
+			message.Extra = map[string]any{}
+		}
+		message.Extra[truncationReasonExtraKey] = truncationReason
+	}
+	tokenUsage, details, ok := r.Usage.tokenUsage()
+	if !ok {
 		return nil, &ParseError{Message: "Anthropic Messages 缺少 token 用量"}
 	}
-	details := &contract.TokenUsageDetails{PromptCacheMissTokens: *r.Usage.Input}
-	if r.Usage.CacheRead != nil {
-		details.PromptCacheHitTokens = *r.Usage.CacheRead
-	}
-	if r.Usage.CacheCreation != nil {
-		details.PromptCacheMissTokens += *r.Usage.CacheCreation
-	}
-	details.PromptCacheReported = r.Usage.CacheRead != nil || r.Usage.CacheCreation != nil
-	prompt := details.PromptCacheHitTokens + details.PromptCacheMissTokens
 	message.ResponseMeta = &schema.AgenticResponseMeta{
 		ClaudeExtension: &claude.ResponseMetaExtension{ID: r.ID, StopReason: r.StopReason},
 		Extension:       details,
-		TokenUsage: &schema.TokenUsage{
-			PromptTokens: prompt, CompletionTokens: *r.Usage.Output, TotalTokens: prompt + *r.Usage.Output,
-			PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: details.PromptCacheHitTokens},
-		},
+		TokenUsage:      tokenUsage,
 	}
 	return message, nil
 }
 
-func collectAnthropicStream(body io.Reader) (anthropicResponse, error) {
+func collectAnthropicStream(body io.Reader, recorder *snapshotAttemptRecorder, started time.Time) (anthropicResponse, error) {
 	var response anthropicResponse
 	blocks := map[int]map[string]any{}
 	inputs := map[int]*strings.Builder{}
@@ -466,14 +652,7 @@ func collectAnthropicStream(body io.Reader) (anthropicResponse, error) {
 				inputs[event.Index].WriteString(delta)
 			}
 		case "content_block_stop":
-			if input := inputs[event.Index]; input != nil {
-				var args map[string]any
-				if err := json.Unmarshal([]byte(input.String()), &args); err != nil {
-					return response, err
-				}
-				blocks[event.Index]["input"] = args
-				delete(inputs, event.Index)
-			}
+			// 等 message_stop 收齐累计用量和 stop_reason 后再解析工具参数，截断时优先报告停止原因
 		case "message_delta":
 			response.StopReason = event.Delta["stop_reason"]
 			if len(event.Usage) != 0 {
@@ -495,8 +674,15 @@ func collectAnthropicStream(body io.Reader) (anthropicResponse, error) {
 				}
 			}
 		case "message_stop":
-			if len(inputs) != 0 {
-				return response, &ParseError{Message: "Anthropic Messages 工具参数尚未完成"}
+			if _, complete := anthropicCompleteStopReasons[response.StopReason]; complete {
+				for index, input := range inputs {
+					var args map[string]any
+					if err := json.Unmarshal([]byte(input.String()), &args); err != nil {
+						return response, err
+					}
+					blocks[index]["input"] = args
+					delete(inputs, index)
+				}
 			}
 			indices := make([]int, 0, len(blocks))
 			for index := range blocks {
@@ -514,6 +700,11 @@ func collectAnthropicStream(body io.Reader) (anthropicResponse, error) {
 				status = http.StatusBadRequest
 			}
 			return response, &HTTPStatusError{StatusCode: status, Message: event.Error.Message, Op: "anthropic"}
+		}
+		if recorder != nil && (event.Type == "message_start" || event.Type == "message_delta") {
+			if tokenUsage, details, ok := response.Usage.tokenUsage(); ok {
+				recorder.SetReportedUsage(started, tokenUsage, details)
+			}
 		}
 	}
 }

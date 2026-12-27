@@ -95,6 +95,10 @@ func (w *WebUI) handlePersonMigration(operation string) http.HandlerFunc {
 				return
 			}
 			defer release()
+			if blocker := w.supervisor.workspace.OperationBlocker(bot, ""); blocker != "" {
+				writeError(http.StatusConflict, blocker)
+				return
+			}
 		}
 		path := filepath.Join(bot.Directory, "temp", "person-migration-preview.json")
 		var state personMigrationPreview

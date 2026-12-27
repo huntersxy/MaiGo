@@ -42,22 +42,32 @@ func (s *Service) ReadText(fileRef, sessionID string, admin bool, offset, limit 
 	default:
 		return nil, fmt.Errorf("第一期仅解析 TXT、Markdown、CSV、JSON 文本")
 	}
-	data, err := s.store.ReadBytes(fileRef, sessionID, admin)
-	if err != nil {
-		return nil, err
+	if asset.State != "ready" {
+		return nil, ErrNotReady
 	}
-	text, err := decodeText(data, encoding)
-	if err != nil {
-		_ = s.store.RecordParse(fileRef, encoding, err)
-		return nil, err
-	}
-	if strings.ContainsRune(text, 0) {
-		err = fmt.Errorf("文件包含二进制内容")
-		_ = s.store.RecordParse(fileRef, encoding, err)
-		return nil, err
+	cacheKey := textCacheKey{fileRef: fileRef, sha256: asset.SHA256, encoding: encoding}
+	text, cacheHit := s.getCachedText(cacheKey, asset)
+	if !cacheHit {
+		data, err := s.store.ReadBytes(fileRef, sessionID, admin)
+		if err != nil {
+			return nil, err
+		}
+		text, err = decodeText(data, encoding)
+		if err != nil {
+			_ = s.store.RecordParse(fileRef, encoding, err)
+			return nil, err
+		}
+		if strings.ContainsRune(text, 0) {
+			err = fmt.Errorf("文件包含二进制内容")
+			_ = s.store.RecordParse(fileRef, encoding, err)
+			return nil, err
+		}
 	}
 	_ = s.store.RecordParse(fileRef, encoding, nil)
 	paged, nextOffset, total := sliceTextByRunes(text, offset, limit)
+	if !cacheHit {
+		s.putCachedText(cacheKey, asset, text, total)
+	}
 	return map[string]any{
 		"file_ref": fileRef, "text": paged, "offset": offset,
 		"next_offset": nextOffset, "total_characters": total, "untrusted_content": true,

@@ -3,7 +3,6 @@ package webuiapi
 import (
 	"context"
 	"net/http"
-	"time"
 	"unicode/utf8"
 
 	"MaiGo/internal/services"
@@ -12,41 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// statisticsSummaryFunc 允许测试注入统计摘要；生产路径使用 stats.GetStatisticsSummary
-type statisticsSummaryFunc func(context.Context, *gorm.DB, time.Time, time.Time) (stats.StatisticsSummary, error)
-
 // statisticsTaskUsageFunc 允许测试注入模型任务用量；生产路径使用 services.ModelTaskUsageService
 type statisticsTaskUsageFunc func(context.Context, *gorm.DB, string, int) (services.ModelTaskUsageSummary, error)
-
-func (d Deps) handleStatisticsSummary(w http.ResponseWriter, r *http.Request) {
-	if !d.requireAuth(w, r) {
-		return
-	}
-	hours, ok := statisticsHours(w, r)
-	if !ok {
-		return
-	}
-	end := d.now()
-	start := end.Add(-time.Duration(hours) * time.Hour)
-	loader := d.statisticsSummary
-	if loader == nil {
-		if d.Memory == nil {
-			writeAPIError(w, http.StatusServiceUnavailable, "记忆管理器未初始化")
-			return
-		}
-		loader = stats.GetStatisticsSummary
-	}
-	var db *gorm.DB
-	if d.Memory != nil {
-		db = d.Memory.GetDB()
-	}
-	summary, err := loader(r.Context(), db, start, end)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, summary)
-}
 
 // statisticsHours 对齐 Python hours: int = 24 的 FastAPI Query，非法整数输出 int_parsing
 func statisticsHours(w http.ResponseWriter, r *http.Request) (int, bool) {
@@ -82,7 +48,7 @@ func (d Deps) handleStatisticsDashboard(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleStatisticsTaskUsage 对齐 Python task_name Query(min_length=1, max_length=100)
-// 与 hours Query(24, ge=1, le=168)，校验失败按参数顺序输出 FastAPI detail 数组
+// 与 hours Query(24, ge=1, le=720)，校验失败按参数顺序输出 FastAPI detail 数组
 func (d Deps) handleStatisticsTaskUsage(w http.ResponseWriter, r *http.Request) {
 	if !d.requireAuth(w, r) {
 		return
@@ -132,13 +98,13 @@ func (d Deps) handleStatisticsTaskUsage(w http.ResponseWriter, r *http.Request) 
 			Input: rawHours,
 			Ctx:   map[string]any{"ge": 1},
 		})
-	case hours > 168:
+	case hours > 720:
 		errs = append(errs, fastAPIValidationError{
 			Type:  "less_than_equal",
 			Loc:   []any{"query", "hours"},
-			Msg:   "Input should be less than or equal to 168",
+			Msg:   "Input should be less than or equal to 720",
 			Input: rawHours,
-			Ctx:   map[string]any{"le": 168},
+			Ctx:   map[string]any{"le": 720},
 		})
 	}
 	if len(errs) > 0 {

@@ -17,7 +17,6 @@ func mountChatRoutes(cr chi.Router, d Deps) {
 
 	cr.Get("/sessions", d.handleChatSessions)
 	cr.Post("/sessions/adapter-status", d.handleChatAdapterStatus)
-	cr.Get("/resolve-target", d.handleChatResolveTarget)
 	cr.Post("/resolve-targets", d.handleChatResolveTargets)
 	cr.Get("/sessions/{session_id}", d.handleChatSessionDetail)
 	cr.Get("/sessions/{session_id}/scheduling", d.handleChatSchedulingStatus)

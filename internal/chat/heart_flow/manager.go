@@ -257,15 +257,19 @@ func (m *Manager) GetOrCreate(ctx context.Context, sessionID string) (Runtime, e
 	m.moveToEndLocked(sessionID)
 	m.mu.Unlock()
 
-	// 对齐 Python _evict_over_limit_chats：逐次重查上限后淘汰，避免并发创建时过量淘汰
+	// 对齐 Python _evict_over_limit_chats：逐次重查上限后淘汰，跳过本轮失败的会话以避免死循环
+	skipped := map[string]bool{sessionID: true}
 	for {
 		m.mu.Lock()
-		candidate := m.nextEvictableLocked(sessionID)
+		candidate := m.nextEvictableLocked(skipped)
 		m.mu.Unlock()
 		if candidate == "" {
 			break
 		}
-		m.evictChat(ctx, candidate, "cache_limit")
+		if err := m.evictChat(ctx, candidate, "cache_limit"); err != nil {
+			skipped[candidate] = true
+			zap.L().Error("淘汰超限心流聊天失败", zap.String("session_id", candidate), zap.Error(err))
+		}
 	}
 	return runtime, nil
 }
@@ -385,7 +389,9 @@ func (m *Manager) ClearChatHistoryContext(ctx context.Context, sessionID string)
 		}
 		return false, nil
 	}
-	m.evictChat(ctx, sessionID, "clear_context_command")
+	if err := m.evictChat(ctx, sessionID, "clear_context_command"); err != nil {
+		zap.L().Error("清空上下文时淘汰心流聊天失败", zap.String("session_id", sessionID), zap.Error(err))
+	}
 	if m.opts.Planner != nil {
 		if err := m.opts.Planner.ResetPlannerSession(ctx, sessionID); err != nil {
 			return true, err
@@ -409,7 +415,9 @@ func (m *Manager) ClosePolicyBlockedChats(ctx context.Context) error {
 			return err
 		}
 		if !allowed {
-			m.evictChat(ctx, entry.session.SessionID, "adapter_policy_block")
+			if err := m.evictChat(ctx, entry.session.SessionID, "adapter_policy_block"); err != nil {
+				zap.L().Error("策略变更淘汰心流聊天失败", zap.String("session_id", entry.session.SessionID), zap.Error(err))
+			}
 		}
 	}
 	return nil
@@ -516,15 +524,15 @@ func (m *Manager) moveToEndLocked(sessionID string) {
 	m.order = append(m.order, sessionID)
 }
 
-// nextEvictableLocked 按 LRU 返回一个超过活跃保护窗口的候选会话；未超上限返回空
-func (m *Manager) nextEvictableLocked(protected string) string {
+// nextEvictableLocked 按 LRU 返回一个超过活跃保护窗口且未被跳过的候选会话；未超上限返回空
+func (m *Manager) nextEvictableLocked(skipped map[string]bool) string {
 	if len(m.chats) <= m.opts.MaxActiveChats {
 		return ""
 	}
 	now := m.opts.Now()
 	expireBefore := now.Add(-m.opts.ActiveRetention)
 	for _, sessionID := range m.order {
-		if sessionID == protected {
+		if skipped[sessionID] {
 			continue
 		}
 		if _, exists := m.chats[sessionID]; !exists {
@@ -547,10 +555,12 @@ func (m *Manager) ReleaseSession(ctx context.Context, sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	m.evictChat(ctx, sessionID, "session_deleted")
+	if err := m.evictChat(ctx, sessionID, "session_deleted"); err != nil {
+		zap.L().Error("释放心流聊天失败", zap.String("session_id", sessionID), zap.Error(err))
+	}
 }
 
-func (m *Manager) evictChat(ctx context.Context, sessionID, reason string) {
+func (m *Manager) evictChat(ctx context.Context, sessionID, reason string) error {
 	m.mu.Lock()
 	entry, ok := m.chats[sessionID]
 	if ok {
@@ -569,27 +579,28 @@ func (m *Manager) evictChat(ctx context.Context, sessionID, reason string) {
 	}
 	m.mu.Unlock()
 	if !ok || entry == nil {
-		return
+		return nil
 	}
 	// 对齐 Python _evict_chat：clear_context 与 stop 同在 try；前者失败则不再 stop，整体 warning
 	if reason == "clear_context_command" || reason == "adapter_policy_block" {
 		if m.opts.Focus != nil {
 			if err := m.opts.Focus.ClearContext(ctx, sessionID); err != nil {
 				zap.L().Warn("淘汰心流聊天失败", zap.String("session_id", sessionID), zap.Error(err))
-				return
+				return err
 			}
 		}
 	}
 	if entry.runtime != nil {
 		if err := m.stopRuntime(entry.runtime); err != nil {
 			zap.L().Warn("淘汰心流聊天失败", zap.String("session_id", sessionID), zap.Error(err))
-			return
+			return err
 		}
 	}
 	if m.opts.OnEvict != nil {
 		m.opts.OnEvict(ctx, entry.session, reason)
 	}
 	zap.L().Info("已淘汰心流聊天", zap.String("session_id", sessionID), zap.String("reason", reason))
+	return nil
 }
 
 func (m *Manager) dropAgentSession(ctx context.Context, sessionID string) {
@@ -660,7 +671,9 @@ func (m *Manager) StopPausedChats(ctx context.Context) error {
 		lock.Unlock()
 	}
 	for _, sessionID := range sessionIDs {
-		m.evictChat(ctx, sessionID, "chat_paused")
+		if err := m.evictChat(ctx, sessionID, "chat_paused"); err != nil {
+			zap.L().Error("暂停时淘汰心流聊天失败", zap.String("session_id", sessionID), zap.Error(err))
+		}
 	}
 	return nil
 }

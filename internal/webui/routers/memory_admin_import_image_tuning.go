@@ -217,6 +217,11 @@ func unwrapMemoryImportPayload(payload map[string]any) map[string]any {
 }
 
 // handleMemoryImportUpload 接收 multipart 文件并落到 runtime 数据目录的临时 staging
+const (
+	defaultMaxImportFiles     = 200
+	defaultMaxImportFileBytes = 20 * 1024 * 1024
+)
+
 func (d Deps) handleMemoryImportUpload(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "解析上传失败: "+err.Error())
@@ -236,19 +241,36 @@ func (d Deps) handleMemoryImportUpload(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "A_Memorix 宿主服务尚未就绪")
 		return
 	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeValidationError(w, "至少需要上传一个文件")
+		return
+	}
+	if len(files) > defaultMaxImportFiles {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单次上传文件数超过上限 (%d)", defaultMaxImportFiles))
+		return
+	}
+	maxTotalBytes := int64(defaultMaxImportFiles) * int64(defaultMaxImportFileBytes)
+	var totalBytes int64
+	for _, header := range files {
+		if header.Size > defaultMaxImportFileBytes {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单个上传文件大小超过上限 (%d 字节)", defaultMaxImportFileBytes))
+			return
+		}
+		totalBytes += header.Size
+		if totalBytes > maxTotalBytes {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单次上传总大小超过上限 (%d 字节)", maxTotalBytes))
+			return
+		}
+	}
 	stagingRoot := filepath.Join(service.GetRuntimeDataDir(), "imports", "staging")
 	stagingDir := filepath.Join(stagingRoot, memoryRandomHex())
 	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "创建导入暂存目录失败: "+err.Error())
 		return
 	}
-	files := r.MultipartForm.File["files"]
-	if len(files) == 0 {
-		_ = os.RemoveAll(stagingDir)
-		writeValidationError(w, "至少需要上传一个文件")
-		return
-	}
 	staged := make([]map[string]any, 0, len(files))
+	totalBytes = 0
 	for index, header := range files {
 		source, err := header.Open()
 		if err != nil {
@@ -265,12 +287,23 @@ func (d Deps) handleMemoryImportUpload(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusInternalServerError, "写入导入暂存文件失败: "+err.Error())
 			return
 		}
-		written, copyErr := io.Copy(destination, source)
+		written, copyErr := io.Copy(destination, io.LimitReader(source, defaultMaxImportFileBytes+1))
 		_ = destination.Close()
 		_ = source.Close()
 		if copyErr != nil {
 			_ = os.RemoveAll(stagingDir)
 			writeAPIError(w, http.StatusInternalServerError, "写入导入暂存文件失败: "+copyErr.Error())
+			return
+		}
+		if written > defaultMaxImportFileBytes {
+			_ = os.RemoveAll(stagingDir)
+			writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单个上传文件大小超过上限 (%d 字节)", defaultMaxImportFileBytes))
+			return
+		}
+		totalBytes += written
+		if totalBytes > maxTotalBytes {
+			_ = os.RemoveAll(stagingDir)
+			writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单次上传总大小超过上限 (%d 字节)", maxTotalBytes))
 			return
 		}
 		staged = append(staged, map[string]any{
@@ -430,29 +463,42 @@ func (d Deps) handleMemoryBundleImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if bundleFiles := r.MultipartForm.File["file"]; len(bundleFiles) > 1 {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "单次上传文件数超过上限 (1)")
+		return
+	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		writeValidationError(w, "缺少 bundle 文件")
 		return
 	}
 	defer file.Close()
+	if header.Size > defaultMaxImportFileBytes {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单个上传文件大小超过上限 (%d 字节)", defaultMaxImportFileBytes))
+		return
+	}
 	stagingDir := filepath.Join(service.GetRuntimeDataDir(), "imports", "staging", memoryRandomHex())
 	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "创建导入暂存目录失败: "+err.Error())
 		return
 	}
+	defer func() { _ = os.RemoveAll(stagingDir) }()
 	target := filepath.Join(stagingDir, filepath.Base(header.Filename))
 	destination, err := os.Create(target)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "写入暂存文件失败: "+err.Error())
 		return
 	}
-	if _, err := io.Copy(destination, file); err != nil {
-		_ = destination.Close()
+	written, err := io.Copy(destination, io.LimitReader(file, defaultMaxImportFileBytes+1))
+	_ = destination.Close()
+	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "写入暂存文件失败: "+err.Error())
 		return
 	}
-	_ = destination.Close()
+	if written > defaultMaxImportFileBytes {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("单个上传文件大小超过上限 (%d 字节)", defaultMaxImportFileBytes))
+		return
+	}
 	payload = unwrapMemoryBundlePayload(payload)
 	if !d.validateBundleImportChatID(w, r.Context(), payload) {
 		return

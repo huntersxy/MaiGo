@@ -61,9 +61,6 @@ func (r *Runtime) runParagraphBackfillOnce(ctx context.Context, limit *int, maxR
 		result["success"] = true
 		return result, nil
 	}
-	if err := r.metadataStore.MarkParagraphVectorBackfillRunning(pending, nil); err != nil {
-		r.logger.Warning("[native] 标记段落回填运行中失败: " + err.Error())
-	}
 	paragraphs, err := r.metadataStore.GetParagraphsByHashes(pending)
 	if err != nil {
 		return result, err
@@ -121,10 +118,10 @@ func (r *Runtime) runParagraphBackfillOnce(ctx context.Context, limit *int, maxR
 		}
 	}
 	if len(done) > 0 {
+		r.persistKernel()
 		if err := r.metadataStore.MarkParagraphVectorBackfillDone(done, nil); err != nil {
 			r.logger.Warning("[native] 标记段落回填完成失败: " + err.Error())
 		}
-		r.persistKernel()
 	}
 	if failed > 0 && r.kernel.EmbeddingFallbackEnabled() {
 		r.kernel.SetEmbeddingDegraded(true, truncateText(lastError, 500), nil)

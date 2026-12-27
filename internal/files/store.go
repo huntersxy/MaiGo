@@ -203,10 +203,24 @@ func (s *Store) Grant(fileRef, sessionID string) error {
 // 与 Python 一致：先按 file_ref + session_id（或 admin）校验归属，再写 accessed_at；
 // 未绑定会话的调用方拿不到资产，避免仅凭 file_ref 就刷新访问时间。
 func (s *Store) Touch(fileRef, sessionID string, admin bool) error {
-	if _, err := s.Get(fileRef, sessionID, admin); err != nil {
+	now := nowSeconds()
+	asset, err := s.Get(fileRef, sessionID, admin)
+	if err != nil {
 		return err
 	}
-	return s.db.Model(&Asset{}).Where("file_ref = ?", fileRef).Update("accessed_at", nowSeconds()).Error
+	if now-asset.AccessedAt < accessRefreshIntervalSeconds {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	asset, err = s.Get(fileRef, sessionID, admin)
+	if err != nil {
+		return err
+	}
+	if now-asset.AccessedAt < accessRefreshIntervalSeconds {
+		return nil
+	}
+	return s.db.Model(&Asset{}).Where("file_ref = ?", fileRef).Update("accessed_at", now).Error
 }
 
 // OpenBlob 打开附件的只读句柄并校验长度

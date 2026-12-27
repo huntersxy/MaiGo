@@ -471,7 +471,11 @@ func factEvidenceRow(row map[string]any) map[string]any {
 		}
 	}
 	payload["metadata"] = metadata
-	payload["weight"] = factFloatByDefault(row["weight"], 1.0)
+	weight := 1.0
+	if parsed := OptionalFloat(row["weight"]); parsed != nil {
+		weight = *parsed
+	}
+	payload["weight"] = weight
 	observed := 0.0
 	if parsed := OptionalFloat(row["observed_at"]); parsed != nil {
 		observed = *parsed

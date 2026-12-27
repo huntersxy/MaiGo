@@ -29,18 +29,20 @@ type SearchTimeWindow struct {
 
 // SearchMemoryRequest 对齐 KernelSearchRequest
 type SearchMemoryRequest struct {
-	Query         string
-	Mode          string
-	Limit         int
-	ChatID        string
-	GroupID       string
-	UserID        string
-	SharedChatIDs []string
-	PersonID      string
-	RespectFilter bool
-	TimeStart     any
-	TimeEnd       any
-	Scope         *RetrievalScope
+	Query           string
+	Mode            string
+	Limit           int
+	ChatID          string
+	GroupID         string
+	UserID          string
+	SharedChatIDs   []string
+	PersonID        string
+	RespectFilter   bool
+	TimeStart       any
+	TimeEnd         any
+	Scope           *RetrievalScope
+	Purpose         string
+	InstallationIDs []string
 }
 
 // SearchMemoryRecentChatContextRequest carries recent group messages and their visibility scope.
@@ -72,6 +74,9 @@ type SearchExecutionRequest struct {
 	EnablePPR       bool
 	Scope           *RetrievalScope
 	EnforceChatFilt bool
+	Purpose         string
+	InstallationIDs []string
+	PolicyKey       string
 }
 
 // SearchExecutionResult 对齐 SearchExecutionResult
@@ -142,6 +147,16 @@ func NewMemorySearchService(base *Base, deps SearchDeps) *MemorySearchService {
 
 // SearchMemory 对齐 search_memory
 func (s *MemorySearchService) SearchMemory(ctx context.Context, request SearchMemoryRequest) (map[string]any, error) {
+	purpose := strings.ToLower(strings.TrimSpace(request.Purpose))
+	if purpose == "" {
+		purpose = "memory"
+	}
+	if purpose == "knowledge" {
+		return NewKnowledgeSearchService(s.Base, s.deps).Search(ctx, request)
+	}
+	if purpose != "memory" || len(request.InstallationIDs) > 0 {
+		return map[string]any{"success": false, "hits": []map[string]any{}, "error": "invalid_purpose_or_installation_selection"}, nil
+	}
 	if s.deps.IsChatFiltered != nil && s.deps.IsChatFiltered(request.RespectFilter, request.ChatID, request.GroupID, request.UserID) {
 		return s.withStatus(map[string]any{"summary": "", "hits": []map[string]any{}, "filtered": true}), nil
 	}
@@ -626,14 +641,7 @@ func filterHitsByPerson(hits []map[string]any, personID string) []map[string]any
 		metadata := asMap(item["metadata"])
 		if searchContainsString(asStringList(metadata["person_ids"]), personID) {
 			filtered = append(filtered, item)
-			continue
 		}
-		if strings.Contains(asString(item["content"]), personID) {
-			filtered = append(filtered, item)
-		}
-	}
-	if len(filtered) == 0 {
-		return hits
 	}
 	return filtered
 }
@@ -775,17 +783,19 @@ func stringPayloadPtr(value any) *string {
 
 func requestFromPayload(params map[string]any) SearchMemoryRequest {
 	request := SearchMemoryRequest{
-		Query:         asString(params["query"]),
-		Mode:          asString(params["mode"]),
-		Limit:         intOr(params["limit"], 5, 1),
-		ChatID:        asString(params["chat_id"]),
-		GroupID:       asString(params["group_id"]),
-		UserID:        asString(params["user_id"]),
-		SharedChatIDs: asStringList(params["shared_chat_ids"]),
-		PersonID:      asString(params["person_id"]),
-		RespectFilter: pyTruthy(params["respect_filter"]),
-		TimeStart:     params["time_start"],
-		TimeEnd:       params["time_end"],
+		Query:           asString(params["query"]),
+		Mode:            asString(params["mode"]),
+		Limit:           intOr(params["limit"], 5, 1),
+		ChatID:          asString(params["chat_id"]),
+		GroupID:         asString(params["group_id"]),
+		UserID:          asString(params["user_id"]),
+		SharedChatIDs:   asStringList(params["shared_chat_ids"]),
+		PersonID:        asString(params["person_id"]),
+		RespectFilter:   pyTruthy(params["respect_filter"]),
+		TimeStart:       params["time_start"],
+		TimeEnd:         params["time_end"],
+		Purpose:         asString(params["purpose"]),
+		InstallationIDs: asStringList(params["installation_ids"]),
 	}
 	if raw, ok := params["request"].(*SearchMemoryRequest); ok && raw != nil {
 		return *raw

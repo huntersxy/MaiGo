@@ -14,11 +14,62 @@ import (
 
 // bundleKnowledgeDoc 规范化后的知识包段落，对齐 _knowledge_doc
 type bundleKnowledgeDoc struct {
-	DocID     string
-	Content   string
-	Entities  []string
-	Triples   [][3]string
-	Extension map[string]any
+	DocID            string
+	Content          string
+	Entities         []string
+	Triples          [][3]string
+	Extension        map[string]any
+	DocumentMetadata map[string]any
+}
+
+// stripInstallationChatMetadata 移除共享段落元数据中的会话归属字段
+func stripInstallationChatMetadata(raw any) map[string]any {
+	metadata := jsonObjectAny(raw)
+	for _, field := range []string{"chat_id", "session_id", "stream_id", "chat_ids", "session_ids", "stream_ids"} {
+		delete(metadata, field)
+	}
+	return metadata
+}
+
+// extractBundleDocumentMetadata 提取属于安装映射的文档出处字段
+func extractBundleDocumentMetadata(doc map[string]any, extension map[string]any) map[string]any {
+	meta := asMap(doc["metadata"])
+	if meta == nil {
+		meta = asMap(extension["metadata"])
+	}
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	result := map[string]any{}
+	lookup := func(key string) (any, bool) {
+		if v, ok := doc[key]; ok && v != nil {
+			return v, true
+		}
+		if v, ok := extension[key]; ok && v != nil {
+			return v, true
+		}
+		if v, ok := meta[key]; ok && v != nil {
+			return v, true
+		}
+		return nil, false
+	}
+	for _, key := range []string{"original_source", "document_id", "section_path", "chunk_index"} {
+		val, ok := lookup(key)
+		if key == "original_source" && !ok {
+			if src, has := doc["source"]; has && src != nil {
+				val, ok = src, true
+			} else if src, has := extension["source"]; has && src != nil {
+				val, ok = src, true
+			}
+			if s, isStr := val.(string); isStr && strings.HasPrefix(s, "knowledge_pack:") {
+				ok = false
+			}
+		}
+		if ok && val != nil {
+			result[key] = val
+		}
+	}
+	return result
 }
 
 // normalizeBundleKnowledgeDocs 过滤空段落并补齐映射键
@@ -70,6 +121,7 @@ func normalizeBundleKnowledgeDocs(raw []any) []bundleKnowledgeDoc {
 		}
 		out = append(out, bundleKnowledgeDoc{
 			DocID: docID, Content: content, Entities: entities, Triples: triples, Extension: extension,
+			DocumentMetadata: extractBundleDocumentMetadata(doc, extension),
 		})
 	}
 	return out
@@ -163,10 +215,22 @@ func (s *BundleAdminService) installBundleMetadata(loaded *loadedBundle, package
 				validMappings = append(validMappings, mapping)
 			}
 		}
+		docMetaByID := make(map[string]map[string]any, len(docs))
+		for _, doc := range docs {
+			if len(doc.DocumentMetadata) > 0 {
+				docMetaByID[doc.DocID] = doc.DocumentMetadata
+			}
+		}
 		for _, mapping := range validMappings {
+			var docMetaJSON any
+			if meta, ok := docMetaByID[mapping[0]]; ok {
+				if encoded, mErr := json.Marshal(meta); mErr == nil {
+					docMetaJSON = string(encoded)
+				}
+			}
 			if _, err := tx.Exec(
-				`INSERT OR REPLACE INTO knowledge_package_paragraphs (installation_id, doc_id, paragraph_hash)
-				 VALUES (?, ?, ?)`, installationID, mapping[0], mapping[1]); err != nil {
+				`INSERT OR REPLACE INTO knowledge_package_paragraphs (installation_id, doc_id, paragraph_hash, document_metadata_json)
+				 VALUES (?, ?, ?, ?)`, installationID, mapping[0], mapping[1], docMetaJSON); err != nil {
 				return err
 			}
 		}
@@ -216,7 +280,7 @@ func (s *BundleAdminService) insertKnowledgeDocsTx(tx *storage.Tx, docs []bundle
 	for _, doc := range docs {
 		content := doc.Content
 		paragraphHash := utils.ComputeParagraphHash(content)
-		metadata := jsonObjectAny(doc.Extension["metadata"])
+		metadata := stripInstallationChatMetadata(doc.Extension["metadata"])
 		metadata["scope_type"] = scopeType
 		metadata["knowledge_package_id"] = packageID
 		metadata["knowledge_package_installation_id"] = installationID

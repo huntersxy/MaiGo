@@ -173,10 +173,8 @@ func Mount(r chi.Router, d Deps) {
 		})
 		api.Route("/statistics", func(sr chi.Router) {
 			sr.Use(d.requireAuthMiddleware)
-			sr.Get("/models", d.handleStatisticsModels)
 			sr.Get("/chats", d.handleStatisticsChats)
 			sr.Get("/dashboard", d.handleStatisticsDashboard)
-			sr.Get("/summary", d.handleStatisticsSummary)
 			sr.Get("/detailed", d.handleStatisticsDetailed)
 			sr.Get("/task-usage", d.handleStatisticsTaskUsage)
 		})

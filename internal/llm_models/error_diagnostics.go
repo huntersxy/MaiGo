@@ -63,6 +63,9 @@ func ErrorLogFields(err error) []zap.Field {
 	}
 	if diag.ProviderMessage != "" {
 		fields = append(fields, zap.String("provider_message", diag.ProviderMessage))
+		if detail := FormatUpstreamErrorDetail(diag.ProviderMessage, 1000); detail != "" && detail != err.Error() && (diag.ProviderErrorMessage == "" || !strings.Contains(diag.ProviderErrorMessage, detail)) {
+			fields = append(fields, zap.String("upstream_message", detail))
+		}
 	}
 	if diag.ProviderErrorCode != "" {
 		fields = append(fields, zap.String("provider_error_code", diag.ProviderErrorCode))

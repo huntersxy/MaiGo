@@ -25,6 +25,9 @@ import (
 // SharingCapabilities 共享能力与展示名
 var SharingCapabilities = map[string]string{"expression": "表达", "jargon": "黑话", "memory": "记忆"}
 
+// GlobalSharingRule 全平台全目标通配规则
+var GlobalSharingRule = SharingMemberRule{Platform: "*", ItemID: "*", RuleType: "all"}
+
 var sharingColors = []string{"#39845A", "#397FAE", "#B97132", "#9863A5", "#B45C6E", "#438E91"}
 
 var sharingColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -115,12 +118,21 @@ func RefreshSharingGroups(ctx context.Context) error {
 
 // ListSharingGroups 返回快照副本，管理端可安全修改
 func ListSharingGroups(ctx context.Context) []SharingGroupSnapshot {
+	groups, err := ListSharingGroupsChecked(ctx)
+	if err != nil {
+		return []SharingGroupSnapshot{}
+	}
+	return groups
+}
+
+// ListSharingGroupsChecked 返回快照副本；尚未初始化时返回错误
+func ListSharingGroupsChecked(ctx context.Context) ([]SharingGroupSnapshot, error) {
 	sharingGroupsMu.RLock()
 	defer sharingGroupsMu.RUnlock()
 	if sharingSnapshot == nil {
-		return []SharingGroupSnapshot{}
+		return nil, errors.New("相通组服务尚未初始化")
 	}
-	return cloneSharingSnapshot(sharingSnapshot)
+	return cloneSharingSnapshot(sharingSnapshot), nil
 }
 
 // SharingResolvedMembers 快照内的成员加上按规则命中的全部聊天流
@@ -129,7 +141,7 @@ func SharingResolvedMembers(ctx context.Context, group SharingGroupSnapshot) map
 	for _, id := range group.ResolvedIDs {
 		ids[id] = struct{}{}
 	}
-	if sharingDB == nil {
+	if len(group.Rules) == 0 || sharingDB == nil {
 		return ids
 	}
 	for _, session := range sharingChatSessions(ctx, sharingDB) {
@@ -268,7 +280,7 @@ func JargonGroupConflicts() []map[string]string {
 // SharingGroupIsGlobal 判断组是否命中全平台全目标通配
 func SharingGroupIsGlobal(group SharingGroupSnapshot) bool {
 	for _, rule := range group.Rules {
-		if rule.Platform == "*" && rule.ItemID == "*" && rule.RuleType == "all" {
+		if rule == GlobalSharingRule {
 			return true
 		}
 	}
@@ -776,7 +788,7 @@ func importLegacySharingGroups(ctx context.Context, db *gorm.DB, bot *maibotcfg.
 				return err
 			}
 			if err := tx.Create(&memory.SharingGroupRule{
-				ID: uuid.NewString(), GroupID: groupID, Platform: "*", ItemID: "*", RuleType: "all",
+				ID: uuid.NewString(), GroupID: groupID, Platform: GlobalSharingRule.Platform, ItemID: GlobalSharingRule.ItemID, RuleType: GlobalSharingRule.RuleType,
 			}).Error; err != nil {
 				return err
 			}

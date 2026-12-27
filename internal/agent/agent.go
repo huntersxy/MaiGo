@@ -472,10 +472,13 @@ func (a *Agent) EnqueueScoped(text string, images []string, kind, replyTo, scope
 		record.ChatID = replyTo
 	}
 	a.state.Inbox = append(a.state.Inbox, record)
-	a.tracker.RegisterQueued(record.ID, resolvedScope, replyTo, text)
 	if err := a.saveLocked(); err != nil {
+		if n := len(a.state.Inbox); n > 0 && a.state.Inbox[n-1].ID == record.ID {
+			a.state.Inbox = a.state.Inbox[:n-1]
+		}
 		return HistoryRecord{}, err
 	}
+	a.tracker.RegisterQueued(record.ID, resolvedScope, replyTo, text)
 	return record, nil
 }
 
@@ -1205,7 +1208,7 @@ func (a *Agent) onUpdate(ctx context.Context, params map[string]any) {
 	kind := stringValue(update["sessionUpdate"])
 	chatID := a.ChatIDForScope(scopeKey)
 
-	// 回放期间静默同步控制面与计划/用量状态，不写入 rollout 也不重置看门狗
+	// 回放期间静默同步计划与用量状态，不写入 rollout、不重置看门狗，也不让历史控制帧覆盖实时模式栏
 	if replaying {
 		switch kind {
 		case "plan":
@@ -1217,10 +1220,6 @@ func (a *Agent) onUpdate(ctx context.Context, params map[string]any) {
 			_ = a.tracker.ClearPlan(scopeKey, stringValue(update["planId"]))
 		case "usage_update":
 			a.tracker.NoteUsage(scopeKey, update)
-		case "current_mode_update":
-			a.applyCurrentModeUpdate(scopeKey, update, wireSeq)
-		case "config_option_update":
-			a.applyConfigOptionUpdate(scopeKey, update, wireSeq)
 		}
 		return
 	}

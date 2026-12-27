@@ -41,6 +41,8 @@ var (
 		"refresh_token":       {},
 		"bearer_token":        {},
 		"cookie":              {},
+		"credential":          {},
+		"credentials":         {},
 		"password":            {},
 		"proxy_authorization": {},
 		"secret":              {},
@@ -278,6 +280,42 @@ func sanitizeDiagnosticString(value, normalizedKey string) any {
 		return sanitizeDiagnosticURL(value)
 	}
 	return value
+}
+
+// FormatUpstreamErrorDetail 规范化、脱敏并截断上游 HTTP 错误原文。
+func FormatUpstreamErrorDetail(rawMessage string, maxChars int) string {
+	text := strings.TrimSpace(rawMessage)
+	if text == "" {
+		return ""
+	}
+	var formatted string
+	var parsed any
+	if err := json.Unmarshal([]byte(text), &parsed); err == nil {
+		switch parsed.(type) {
+		case map[string]any, []any:
+			sanitized := sanitizeGenerationDiagnostic(parsed)
+			if encoded, marshalErr := json.Marshal(sanitized); marshalErr == nil {
+				formatted = string(encoded)
+			}
+		}
+	}
+	if formatted == "" {
+		sanitized := sanitizeGenerationDiagnostic(text)
+		if str, ok := sanitized.(string); ok {
+			formatted = str
+		} else if encoded, marshalErr := json.Marshal(sanitized); marshalErr == nil {
+			formatted = string(encoded)
+		} else {
+			formatted = fmt.Sprint(sanitized)
+		}
+	}
+	if maxChars > 0 {
+		runes := []rune(formatted)
+		if len(runes) > maxChars {
+			return string(runes[:maxChars]) + "... (已截断)"
+		}
+	}
+	return formatted
 }
 
 // sanitizeDiagnosticFallback 对齐 Python 的 JSON 往返；无法转换时记录类型名

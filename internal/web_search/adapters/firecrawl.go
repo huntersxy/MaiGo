@@ -9,10 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
-
-const firecrawlMaxQueryRunes = 500
 
 // FirecrawlProvider 调用 Firecrawl v2 Search / Scrape API
 type FirecrawlProvider struct {
@@ -49,9 +46,6 @@ func (f FirecrawlProvider) endpoint(action string) string {
 }
 
 func (f FirecrawlProvider) Search(ctx context.Context, query string, maxResults int) (*SearchResult, error) {
-	if utf8.RuneCountInString(query) > firecrawlMaxQueryRunes {
-		return nil, NewError("Firecrawl 的 query 不能超过 500 个字符")
-	}
 	data, err := f.post(ctx, f.endpoint("search"), map[string]any{
 		"query":   query,
 		"limit":   maxResults,

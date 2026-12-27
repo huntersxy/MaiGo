@@ -5,7 +5,6 @@ package storage
 import (
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -80,6 +79,71 @@ func (s *Store) DetachFactEvidenceForSources(observationIDs []string, reason str
 	return s.detachFactEvidenceSnapshot(snapshot, reason, c, detachedAt)
 }
 
+// SplitFactEvidenceByParagraph 按查询时的归属拆分快照，同一事实在每个有对应证据的段落中各保留一次
+func SplitFactEvidenceByParagraph(snapshot map[string]any) map[string]map[string]any {
+	var paragraphHashes []string
+	switch raw := snapshot["paragraph_hashes"].(type) {
+	case []string:
+		paragraphHashes = raw
+	case []any:
+		paragraphHashes = make([]string, 0, len(raw))
+		for _, item := range raw {
+			if s, ok := item.(string); ok {
+				paragraphHashes = append(paragraphHashes, s)
+			}
+		}
+	}
+	snapshots := make(map[string]map[string]any, len(paragraphHashes))
+	for _, hash := range paragraphHashes {
+		snapshots[hash] = map[string]any{
+			"paragraph_hashes": []string{hash},
+			"claims":           []map[string]any{},
+			"evidence":         []map[string]any{},
+		}
+	}
+	claimsByID := make(map[string]map[string]any)
+	for _, claim := range sliceOfMaps(snapshot["claims"]) {
+		if id := strings.TrimSpace(factPyStrOrEmpty(claim["claim_id"])); id != "" {
+			claimsByID[id] = claim
+		}
+	}
+	for _, evidence := range sliceOfMaps(snapshot["evidence"]) {
+		var paragraphHash string
+		if strings.TrimSpace(factPyStrOrEmpty(evidence["evidence_type"])) == "source" {
+			metadata, _ := evidence["metadata"].(map[string]any)
+			if metadata == nil {
+				metadata = decodeMetadata(evidence["metadata_json"])
+			}
+			paragraphHash = strings.TrimSpace(factPyStrOrEmpty(metadata["paragraph_hash"]))
+		} else {
+			paragraphHash = strings.TrimSpace(factPyStrOrEmpty(evidence["evidence_id"]))
+		}
+		target, ok := snapshots[paragraphHash]
+		if !ok {
+			continue
+		}
+		evList, _ := target["evidence"].([]map[string]any)
+		target["evidence"] = append(evList, evidence)
+	}
+	for _, item := range snapshots {
+		evList, _ := item["evidence"].([]map[string]any)
+		seen := make(map[string]struct{}, len(evList))
+		itemClaims := make([]map[string]any, 0, len(evList))
+		for _, ev := range evList {
+			claimID := strings.TrimSpace(factPyStrOrEmpty(ev["claim_id"]))
+			if _, ok := seen[claimID]; ok {
+				continue
+			}
+			seen[claimID] = struct{}{}
+			if claim, ok := claimsByID[claimID]; ok {
+				itemClaims = append(itemClaims, claim)
+			}
+		}
+		item["claims"] = itemClaims
+	}
+	return snapshots
+}
+
 // detachFactEvidenceSnapshot 对齐 _detach_fact_evidence_snapshot：删除证据并撤回已无 support 的 claim
 func (s *Store) detachFactEvidenceSnapshot(snapshot map[string]any, reason string, c *Conn, detachedAt *float64) (map[string]any, error) {
 	evidence := sliceOfMaps(snapshot["evidence"])
@@ -92,7 +156,11 @@ func (s *Store) detachFactEvidenceSnapshot(snapshot map[string]any, reason strin
 	if detachedAt != nil {
 		now = *detachedAt
 	}
-	removedSupport := map[string][]string{}
+	type evidenceIdentity struct {
+		evidenceID   string
+		evidenceType string
+	}
+	removedSupport := map[string]evidenceIdentity{}
 	supportOrder := make([]string, 0, len(evidence))
 	for _, item := range evidence {
 		claimID := strings.TrimSpace(factPyStrOrEmpty(item["claim_id"]))
@@ -109,10 +177,14 @@ func (s *Store) detachFactEvidenceSnapshot(snapshot map[string]any, reason strin
 			return snapshot, err
 		}
 		if stance == "support" {
-			if _, exists := removedSupport[claimID]; !exists {
+			ident := evidenceIdentity{evidenceID: evidenceID, evidenceType: evidenceType}
+			prev, exists := removedSupport[claimID]
+			if !exists {
 				supportOrder = append(supportOrder, claimID)
+				removedSupport[claimID] = ident
+			} else if ident.evidenceID < prev.evidenceID || (ident.evidenceID == prev.evidenceID && ident.evidenceType < prev.evidenceType) {
+				removedSupport[claimID] = ident
 			}
-			removedSupport[claimID] = append(removedSupport[claimID], evidenceID)
 		}
 	}
 	retracted := make([]string, 0, len(supportOrder))
@@ -144,14 +216,9 @@ func (s *Store) detachFactEvidenceSnapshot(snapshot map[string]any, reason strin
 		`, now, now, claimID); err != nil {
 			return snapshot, err
 		}
-		removedIDs := append([]string(nil), removedSupport[claimID]...)
-		sort.Strings(removedIDs)
-		evidenceID := ""
-		if len(removedIDs) > 0 {
-			evidenceID = removedIDs[0]
-		}
+		ident := removedSupport[claimID]
 		claimToken := claimID
-		if _, err := factAppendTransition(c, &claimToken, nil, "detach_evidence", reason, "source", evidenceID, now); err != nil {
+		if _, err := factAppendTransition(c, &claimToken, nil, "detach_evidence", reason, ident.evidenceType, ident.evidenceID, now); err != nil {
 			return snapshot, err
 		}
 		if scopeType.String == "person" && scopeID.String != "" {

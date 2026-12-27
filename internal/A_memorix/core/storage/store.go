@@ -27,9 +27,10 @@ var (
 type Store struct {
 	mu sync.Mutex
 
-	dataDir string
-	dbName  string
-	dbPath  string
+	dataDir  string
+	dbName   string
+	dbPath   string
+	cacheKiB int
 
 	manager    *Manager
 	override   *Conn
@@ -61,7 +62,32 @@ func NewStore(dataDir string, dbName string) *Store {
 	if dbName == "" {
 		dbName = "metadata.db"
 	}
-	return &Store{dataDir: dataDir, dbName: dbName}
+	return &Store{dataDir: dataDir, dbName: dbName, cacheKiB: DefaultCacheKiB}
+}
+
+// SetCacheKiB 设置 SQLite 页缓存预算（KiB），需在 Connect 前调用
+func (s *Store) SetCacheKiB(cacheKiB int) error {
+	if cacheKiB <= 0 {
+		return errors.New("SQLite 连接缓存必须为正数")
+	}
+	s.mu.Lock()
+	s.cacheKiB = cacheKiB
+	manager := s.manager
+	s.mu.Unlock()
+	if manager != nil {
+		return manager.SetCacheKiB(cacheKiB)
+	}
+	return nil
+}
+
+// CacheKiB 返回当前配置的 SQLite 页缓存预算（KiB）
+func (s *Store) CacheKiB() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cacheKiB <= 0 {
+		return DefaultCacheKiB
+	}
+	return s.cacheKiB
 }
 
 // DataDir 返回数据目录
@@ -95,7 +121,13 @@ func (s *Store) Connect(dataDir string, enforceSchema bool) error {
 	dbPath := filepath.Join(dataDir, s.dbName)
 	s.dbPath = dbPath
 	oldManager := s.manager
-	s.manager = NewManager(dbPath, DefaultTimeout)
+	manager := NewManager(dbPath, DefaultTimeout)
+	cacheKiB := s.cacheKiB
+	if cacheKiB <= 0 {
+		cacheKiB = DefaultCacheKiB
+	}
+	_ = manager.SetCacheKiB(cacheKiB)
+	s.manager = manager
 	s.override = nil
 	s.connectGen.Add(1)
 	s.mu.Unlock()
@@ -120,6 +152,12 @@ func (s *Store) Connect(dataDir string, enforceSchema bool) error {
 	}
 	if enforceSchema {
 		if err := s.AssertSchemaCompatible(schemaExisted); err != nil {
+			return err
+		}
+		if err := s.ensureQueryIndexes(conn); err != nil {
+			return err
+		}
+		if err := conn.Commit(); err != nil {
 			return err
 		}
 	}

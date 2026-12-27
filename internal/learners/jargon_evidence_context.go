@@ -9,7 +9,7 @@ import (
 
 // evidenceMessageLoader 由 GORMStore 可选实现；未实现时无法还原证据上下文
 type evidenceMessageLoader interface {
-	LoadJargonEvidenceMessage(ctx context.Context, platform, messageID string) (string, bool)
+	LoadJargonEvidenceMessage(ctx context.Context, platform, messageID string, sources []string) (string, bool)
 	UpdateJargonEvidenceMessages(ctx context.Context, id int64, evidence *string) error
 }
 
@@ -65,6 +65,15 @@ func loadEvidenceContexts(ctx context.Context, svc *JargonService, rec *JargonRe
 	if !ok {
 		return nil, nil, false
 	}
+	var sources []string
+	for sessionID := range rec.SessionCounts {
+		if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+			sources = append(sources, trimmed)
+		}
+	}
+	if len(sources) == 0 && rec.ScopeKind == "chat" && strings.TrimSpace(rec.ScopeID) != "" {
+		sources = append(sources, strings.TrimSpace(rec.ScopeID))
+	}
 	validGroups := make([]JargonEvidenceGroup, 0, len(groups))
 	removed := 0
 	for _, group := range groups {
@@ -72,7 +81,7 @@ func loadEvidenceContexts(ctx context.Context, svc *JargonService, rec *JargonRe
 		lines := make([]string, 0, len(group))
 		missing := false
 		for _, ref := range group {
-			text, ok := loader.LoadJargonEvidenceMessage(ctx, ref.Platform, ref.MessageID)
+			text, ok := loader.LoadJargonEvidenceMessage(ctx, ref.Platform, ref.MessageID, sources)
 			if !ok {
 				missing = true
 				break

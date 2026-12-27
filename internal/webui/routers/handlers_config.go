@@ -1,21 +1,118 @@
 package webuiapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
 	maibotcfg "MaiGo/internal/config/maibot"
 	"MaiGo/internal/host"
+	webuiutils "MaiGo/internal/webui/utils"
 )
+
+var hotReloadSections = map[string]string{
+	"desktop_pet": "桌宠配置已保存，但运行时热重载失败，请检查日志",
+	"emoji":       "表情包设置已保存，但运行时重载失败，请检查日志",
+}
+
+func sectionRevisions(doc map[string]any) map[string]string {
+	out := make(map[string]string, len(doc))
+	for name, data := range doc {
+		out[name] = webuiutils.ConfigRevision(data)
+	}
+	return out
+}
+
+func localCatalogRevision(local map[string]any) string {
+	subset := map[string]any{"web": local["web"]}
+	for _, section := range maibotcfg.CatalogSections {
+		subset[section] = local[section]
+	}
+	return webuiutils.ConfigRevision(subset)
+}
+
+func collectSchemaReplacePaths(schema map[string]any, prefix []string) [][]string {
+	nestedMap, _ := schema["nested"].(map[string]any)
+	fields, _ := schema["fields"].([]any)
+	var paths [][]string
+	for _, rawField := range fields {
+		field, ok := rawField.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := field["name"].(string)
+		if name == "" {
+			continue
+		}
+		fieldType, _ := field["type"].(string)
+		nextPrefix := append(append([]string{}, prefix...), name)
+		if sub, hasNested := nestedMap[name].(map[string]any); hasNested {
+			if fieldType == "object" {
+				paths = append(paths, collectSchemaReplacePaths(sub, nextPrefix)...)
+			}
+		} else if fieldType == "object" {
+			paths = append(paths, nextPrefix)
+		}
+	}
+	return paths
+}
+
+func dynamicMappingPaths(kind string) [][]string {
+	payload, err := loadConfigSchema()
+	if err != nil {
+		return nil
+	}
+	switch kind {
+	case "bot":
+		return collectSchemaReplacePaths(payload.Bot, nil)
+	case "model":
+		return collectSchemaReplacePaths(payload.Model, nil)
+	default:
+		return nil
+	}
+}
+
+func applyReplacePaths(target, patch map[string]any, replacePaths [][]string) {
+	isReplace := make(map[string]bool, len(replacePaths))
+	for _, p := range replacePaths {
+		isReplace[strings.Join(p, "\x00")] = true
+	}
+	mergeWithReplace(target, patch, nil, isReplace)
+}
+
+func mergeWithReplace(target, patch map[string]any, prefix []string, isReplace map[string]bool) {
+	for key, val := range patch {
+		pathKey := strings.Join(append(append([]string{}, prefix...), key), "\x00")
+		if patchMap, isMap := val.(map[string]any); isMap {
+			if isReplace[pathKey] {
+				target[key] = patchMap
+				continue
+			}
+			if existing, ok := target[key].(map[string]any); ok {
+				mergeWithReplace(existing, patchMap, append(append([]string{}, prefix...), key), isReplace)
+				continue
+			}
+		}
+		target[key] = val
+	}
+}
+
+func stringSetDiff(left, right map[string]struct{}) []string {
+	var out []string
+	for k := range left {
+		if _, exists := right[k]; !exists {
+			out = append(out, k)
+		}
+	}
+	return out
+}
 
 // handleConfigBotGet 对应 GET /api/webui/config/bot
 func (d Deps) handleConfigBotGet(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +126,11 @@ func (d Deps) handleConfigBotGet(w http.ResponseWriter, r *http.Request) {
 		writeConfigReadError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": doc})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"config":    doc,
+		"revisions": sectionRevisions(doc),
+	})
 }
 
 // handleConfigModelGet 对应 GET /api/webui/config/model
@@ -39,20 +140,35 @@ func (d Deps) handleConfigModelGet(w http.ResponseWriter, r *http.Request) {
 		writeInstanceDirMissing(w, r.URL.Path)
 		return
 	}
-	doc, err := readTOMLDocument(path)
+	local, err := readTOMLDocument(path)
 	if err != nil {
 		writeConfigReadError(w, err)
 		return
 	}
+	effective := local
+	revision := localCatalogRevision(local)
 	if catalogPath := maibotcfg.SharedCatalogPath(); catalogPath != "" {
-		if merged, mergeErr := maibotcfg.MergeSharedCatalogDoc(doc); mergeErr == nil {
-			doc = merged
+		content, readErr := maibotcfg.ReadCatalogBytes(catalogPath)
+		if readErr == nil {
+			if catalogDoc, parseErr := maibotcfg.ParseCatalog(content); parseErr == nil {
+				effective = maibotcfg.MergeCatalogWith(local, catalogDoc)
+			}
+			revision = maibotcfg.CatalogRevisionBytes(content)
+		} else if merged, mergeErr := maibotcfg.MergeSharedCatalogDoc(local); mergeErr == nil {
+			effective = merged
+			revision = maibotcfg.CatalogRevision(catalogPath)
 		}
-		doc["_shared_catalog"] = map[string]any{"revision": maibotcfg.CatalogRevision(catalogPath)}
 	}
-	applyModelTaskListDefaults(doc)
-	doc["_warnings"] = modelConfigWarnings(doc)
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": doc})
+	for _, section := range maibotcfg.CatalogSections {
+		if _, exists := effective[section]; !exists || effective[section] == nil {
+			effective[section] = []any{}
+		}
+	}
+	effective["_shared_catalog"] = map[string]any{"revision": revision}
+	effective["_task_revision"] = maibotcfg.TaskRevision(local)
+	applyModelTaskListDefaults(effective)
+	effective["_warnings"] = modelConfigWarnings(effective)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": effective})
 }
 
 func applyModelTaskListDefaults(doc map[string]any) {
@@ -81,21 +197,51 @@ func (d Deps) handleConfigBotUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "请求体不是合法 JSON: " + err.Error()})
 		return
 	}
+	var expectedRevisions map[string]any
+	if rawRevs, exists := body["_section_revisions"]; exists {
+		delete(body, "_section_revisions")
+		if rawRevs != nil {
+			mapped, ok := rawRevs.(map[string]any)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "_section_revisions 必须是对象"})
+				return
+			}
+			expectedRevisions = mapped
+		}
+	}
 	if maibotcfg.SharedSettingsPath() != "" {
 		maibotcfg.StripSharedSettingsDoc(body)
 	}
-	if err := validateBotConfigMap(body); err != nil {
+	doc, readErr := readTOMLDocument(path)
+	if readErr != nil {
+		writeConfigReadError(w, readErr)
+		return
+	}
+	if expectedRevisions != nil {
+		currentRevs := sectionRevisions(doc)
+		expectedStr := make(map[string]string, len(expectedRevisions))
+		for k, v := range expectedRevisions {
+			expectedStr[k] = stringValue(v)
+		}
+		if !reflect.DeepEqual(expectedStr, currentRevs) {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "配置已改变，请刷新后再保存"})
+			return
+		}
+	}
+	applyReplacePaths(doc, body, dynamicMappingPaths("bot"))
+	if err := validateBotConfigMap(doc); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 		return
 	}
-	if err := writeTOMLDocument(path, body); err != nil {
+	if err := writeTOMLDocument(path, doc); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "保存配置文件失败: " + err.Error()})
 		return
 	}
-	if !d.reloadBotConfigOrFail(w) {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置已保存"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"message":   "配置已保存",
+		"revisions": sectionRevisions(doc),
+	})
 }
 
 // handleConfigModelUpdate 对应 POST /api/webui/config/model
@@ -110,36 +256,121 @@ func (d Deps) handleConfigModelUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "请求体不是合法 JSON: " + err.Error()})
 		return
 	}
+	shared, _ := body["_shared_catalog"].(map[string]any)
+	delete(body, "_shared_catalog")
+	rawExpectedTasks, hasExpectedTasks := body["_task_revision"]
+	expectedTasks := ""
+	if hasExpectedTasks && rawExpectedTasks != nil {
+		expectedTasks = strings.TrimSpace(stringValue(rawExpectedTasks))
+	}
+	delete(body, "_task_revision")
+	rawRenames, hasRenames := body["_model_renames"]
+	renames := map[string]string{}
+	if hasRenames && rawRenames != nil {
+		renameMap, ok := rawRenames.(map[string]any)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "模型改名需要指定旧名称和新名称"})
+			return
+		}
+		for oldName, newName := range renameMap {
+			if text, ok := newName.(string); ok {
+				renames[oldName] = text
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "模型改名需要指定旧名称和新名称"})
+				return
+			}
+		}
+	}
+	delete(body, "_model_renames")
 	delete(body, "_warnings")
+
+	if _, hasTaskConfig := body["model_task_config"]; hasTaskConfig && expectedTasks == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "缺少模型分工版本，请重新加载后保存"})
+		return
+	}
+	revision := strings.TrimSpace(r.URL.Query().Get("catalog_revision"))
+	taskOnly := len(body) == 1
+	if taskOnly {
+		_, taskOnly = body["model_task_config"]
+	}
+	if taskOnly {
+		revision = ""
+	} else {
+		if revision == "" && shared != nil {
+			revision = strings.TrimSpace(stringValue(shared["revision"]))
+		}
+		if revision == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "缺少模型目录版本，请重新加载后保存"})
+			return
+		}
+	}
 	if err := validateModelConfigMap(body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 		return
 	}
 	if catalogPath := maibotcfg.SharedCatalogPath(); catalogPath != "" {
-		revision := strings.TrimSpace(r.URL.Query().Get("catalog_revision"))
-		if shared, ok := body["_shared_catalog"].(map[string]any); ok && revision == "" {
-			revision = strings.TrimSpace(stringValue(shared["revision"]))
-		}
-		nextRevision, err := host.SaveEffectiveConfig(catalogPath, path, body, revision)
+		nextRevision, savedTasks, warnings, err := host.SaveEffectiveConfigWithWarnings(
+			catalogPath, path, body, revision, expectedTasks, renames,
+		)
 		if err != nil {
+			if errors.Is(err, host.ErrCatalogRevisionConflict) {
+				writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 			return
 		}
 		if !d.reloadModelConfigOrFail(w) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置已保存",
-			"catalog_revision": nextRevision, "warnings": modelConfigWarnings(body)})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":          true,
+			"message":          "配置已保存",
+			"catalog_revision": nextRevision,
+			"task_revision":    savedTasks,
+			"warnings":         warnings,
+		})
 		return
 	}
-	if err := writeTOMLDocument(path, body); err != nil {
+	previous, readErr := readTOMLDocument(path)
+	if readErr != nil {
+		writeConfigReadError(w, readErr)
+		return
+	}
+	if revision != "" && revision != localCatalogRevision(previous) {
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "模型配置已改变，请重新加载后再保存"})
+		return
+	}
+	if expectedTasks != "" && expectedTasks != maibotcfg.TaskRevision(previous) {
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "当前 Bot 的模型分工已改变，请重新加载后保存"})
+		return
+	}
+	previousCopy, _ := readTOMLDocument(path)
+	applyReplacePaths(previous, body, dynamicMappingPaths("model"))
+	if changes, changeErr := maibotcfg.ModelReferenceChanges(previousCopy, previous, renames); changeErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": changeErr.Error()})
+		return
+	} else {
+		maibotcfg.UpdateTaskReferences(previous, changes)
+	}
+	if newErrs := stringSetDiff(maibotcfg.MissingModelReferences(previous), maibotcfg.MissingModelReferences(previousCopy)); len(newErrs) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": strings.Join(newErrs, "；")})
+		return
+	}
+	if err := writeTOMLDocument(path, previous); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "保存配置文件失败: " + err.Error()})
 		return
 	}
 	if !d.reloadModelConfigOrFail(w) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置已保存", "warnings": modelConfigWarnings(body)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":          true,
+		"message":          "配置已保存",
+		"catalog_revision": localCatalogRevision(previous),
+		"task_revision":    maibotcfg.TaskRevision(previous),
+		"warnings":         modelConfigWarnings(previous),
+	})
 }
 
 // handleConfigBotRawGet 对应 GET /api/webui/config/bot/raw 与 GET /api/config/raw
@@ -154,7 +385,12 @@ func (d Deps) handleConfigBotRawGet(w http.ResponseWriter, r *http.Request) {
 		writeConfigReadError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "content": string(raw)})
+	content := string(raw)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"content":  content,
+		"revision": webuiutils.ConfigRevision(content),
+	})
 }
 
 type rawConfigBody struct {
@@ -192,7 +428,6 @@ func (d Deps) handleConfigBotRawUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "TOML 格式错误: " + err.Error()})
 		return
 	}
-	// 空文档或缺 inner.version 的内容会直接废掉实例配置（加载器会拒绝），这里提前拒绝
 	if inner, ok := doc["inner"].(map[string]any); !ok || strings.TrimSpace(fmt.Sprint(inner["version"])) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置缺少 [inner] version，拒绝保存"})
 		return
@@ -207,6 +442,17 @@ func (d Deps) handleConfigBotRawUpdate(w http.ResponseWriter, r *http.Request) {
 			text = string(encoded)
 		}
 	}
+	if expectedRev, present := r.URL.Query()["revision"]; present && len(expectedRev) > 0 {
+		currentRaw, readErr := os.ReadFile(filepath.Clean(path))
+		if readErr != nil {
+			writeConfigReadError(w, readErr)
+			return
+		}
+		if expectedRev[0] != webuiutils.ConfigRevision(string(currentRaw)) {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "配置文件已改变，请刷新后再保存"})
+			return
+		}
+	}
 	if err := writeFileAtomic(path, []byte(text), 0o644); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "保存配置文件失败: " + err.Error()})
 		return
@@ -214,7 +460,11 @@ func (d Deps) handleConfigBotRawUpdate(w http.ResponseWriter, r *http.Request) {
 	if !d.reloadBotConfigOrFail(w) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置已保存"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"message":  "配置已保存",
+		"revision": webuiutils.ConfigRevision(text),
+	})
 }
 
 // handleConfigBotSectionUpdate 对应 POST /api/webui/config/bot/section/{section_name}
@@ -238,12 +488,18 @@ func (d Deps) handleConfigBotSectionUpdate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "配置节 '" + section + "' 不存在"})
 		return
 	}
+	if expectedRev, present := r.URL.Query()["revision"]; present && len(expectedRev) > 0 {
+		if expectedRev[0] != webuiutils.ConfigRevision(doc[section]) {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "配置节 '" + section + "' 已改变，请刷新后再保存"})
+			return
+		}
+	}
 	patch, err := decodeAnyBody(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "请求体不是合法 JSON: " + err.Error()})
 		return
 	}
-	applySectionPatch(doc, section, patch)
+	applyReplacePaths(doc, map[string]any{section: patch}, dynamicMappingPaths("bot"))
 	if err := validateBotConfigMap(doc); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
 		return
@@ -255,105 +511,15 @@ func (d Deps) handleConfigBotSectionUpdate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "更新配置节失败: " + err.Error()})
 		return
 	}
-	if !d.reloadBotConfigOrFail(w) {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置节 '" + section + "' 已保存"})
-}
-
-// handleConfigModelSectionUpdate 对应 POST /api/webui/config/model/section/{section_name}
-func (d Deps) handleConfigModelSectionUpdate(w http.ResponseWriter, r *http.Request) {
-	path, ok := d.modelConfigPath()
-	if !ok {
-		writeInstanceDirMissing(w, r.URL.Path)
-		return
-	}
-	section := strings.TrimSpace(chiURLParam(r, "section_name"))
-	doc, err := readTOMLDocument(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "配置文件不存在"})
+	if detail, shouldReload := hotReloadSections[section]; shouldReload && d.ReloadBotConfig != nil {
+		if err := d.ReloadBotConfig(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": detail})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "更新配置节失败: " + err.Error()})
-		return
 	}
-	catalogPath := maibotcfg.SharedCatalogPath()
-	catalogRevision := ""
-	if catalogPath != "" {
-		// 读取与定版必须基于同一份内容；分两次读取会在并发重写时让 doc 与 revision 不同源
-		catalogRaw, readErr := os.ReadFile(catalogPath)
-		if readErr == nil {
-			var catalogDoc map[string]any
-			if tomlErr := toml.Unmarshal(catalogRaw, &catalogDoc); tomlErr == nil {
-				doc = maibotcfg.MergeCatalogWith(doc, catalogDoc)
-			}
-			sum := sha256.Sum256(catalogRaw)
-			catalogRevision = hex.EncodeToString(sum[:])
-		} else if merged, mergeErr := maibotcfg.MergeSharedCatalogDoc(doc); mergeErr == nil {
-			doc = merged
-		}
-	}
-	patch, err := decodeAnyBody(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "请求体不是合法 JSON: " + err.Error()})
-		return
-	}
-	if section == "web" {
-		webSection, ok := patch.(map[string]any)
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "联网配置必须是对象"})
-			return
-		}
-		doc["web"] = webSection
-	} else {
-		if _, exists := doc[section]; !exists {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "配置节 '" + section + "' 不存在"})
-			return
-		}
-		applySectionPatch(doc, section, patch)
-	}
-	if err := validateModelConfigMap(doc); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
-		return
-	}
-	if catalogPath != "" {
-		if requested := strings.TrimSpace(r.URL.Query().Get("catalog_revision")); requested != "" {
-			catalogRevision = requested
-		}
-		nextRevision, err := host.SaveEffectiveConfig(catalogPath, path, doc, catalogRevision)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "配置数据验证失败: " + err.Error()})
-			return
-		}
-		if !d.reloadModelConfigOrFail(w) {
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success":          true,
-			"message":          "配置节 '" + section + "' 已保存",
-			"catalog_revision": nextRevision,
-			"warnings":         modelConfigWarnings(doc),
-		})
-		return
-	}
-	if err := writeTOMLDocument(path, doc); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "更新配置节失败: " + err.Error()})
-		return
-	}
-	if !d.reloadModelConfigOrFail(w) {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "配置节 '" + section + "' 已保存", "warnings": modelConfigWarnings(doc)})
-}
-
-// applySectionPatch 对齐 Python：列表/标量直接替换，字典递归合并
-func applySectionPatch(doc map[string]any, section string, patch any) {
-	patchMap, isMap := patch.(map[string]any)
-	existingMap, existingIsMap := doc[section].(map[string]any)
-	if isMap && existingIsMap {
-		deepMergeConfig(existingMap, patchMap)
-		return
-	}
-	doc[section] = patch
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"message":  "配置节 '" + section + "' 已保存",
+		"revision": webuiutils.ConfigRevision(doc[section]),
+	})
 }

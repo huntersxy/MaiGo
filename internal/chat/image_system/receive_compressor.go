@@ -29,6 +29,7 @@ type ImageReceiveProcessReport struct {
 type ReceiveComponentKind string
 
 const (
+	ReceiveKindText    ReceiveComponentKind = "text"
 	ReceiveKindImage   ReceiveComponentKind = "image"
 	ReceiveKindEmoji   ReceiveComponentKind = "emoji"
 	ReceiveKindForward ReceiveComponentKind = "forward"
@@ -54,6 +55,7 @@ type ReceiveForwardNode struct {
 // ReceiveComponent 入站组件树，Forward 对应 Python ForwardNodeComponent
 type ReceiveComponent struct {
 	Kind    ReceiveComponentKind
+	Text    string
 	Image   *ReceiveImage
 	Forward []ReceiveForwardNode
 }
@@ -91,6 +93,9 @@ func ProcessReceivedImages(components []ReceiveComponent, options OversizedImage
 					return nil, report, err
 				}
 				mergeProcessReport(&report, childReport)
+				if len(children) == 0 {
+					children = append(children, ReceiveComponent{Kind: ReceiveKindText, Text: "[图片过大已丢弃]"})
+				}
 				component.Forward[index].Content = children
 			}
 			retained = append(retained, component)

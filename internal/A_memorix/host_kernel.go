@@ -57,17 +57,19 @@ type HostChatMemoryMigrator interface {
 // HostKernelSearchRequest 对照 core/runtime.KernelSearchRequest
 // 不在本包直接引用 runtime 类型，避免 import 环
 type HostKernelSearchRequest struct {
-	Query         string
-	Limit         int
-	Mode          string
-	ChatID        string
-	SharedChatIDs []string
-	PersonID      string
-	TimeStart     any
-	TimeEnd       any
-	RespectFilter bool
-	UserID        string
-	GroupID       string
+	Query           string
+	Limit           int
+	Mode            string
+	ChatID          string
+	SharedChatIDs   []string
+	PersonID        string
+	TimeStart       any
+	TimeEnd         any
+	RespectFilter   bool
+	UserID          string
+	GroupID         string
+	Purpose         string
+	InstallationIDs []string
 }
 
 // HostKernelRecentChatContextRequest 对照 TopicGraphRetriever 的群聊请求

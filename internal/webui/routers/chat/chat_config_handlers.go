@@ -462,7 +462,8 @@ func (d Deps) handleChatUpsertPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Prompt string `json:"prompt"`
+		Prompt   string  `json:"prompt"`
+		Revision *string `json:"revision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeChatFailure(w, http.StatusUnprocessableEntity, "请求格式错误")
@@ -511,11 +512,21 @@ func (d Deps) handleChatUpsertPrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	if index < 0 {
 		prompts = append(prompts, nextPrompt)
-	} else if index < len(prompts) && chatPromptMatches(prompts[index], record) {
-		prompts[index] = nextPrompt
 	} else {
-		writeChatFailure(w, http.StatusNotFound, "未找到可修改的当前聊天流 Prompt")
-		return
+		rows := chatPromptRowsForRecord(prompts, record)
+		expectedRev := ""
+		if body.Revision != nil {
+			expectedRev = *body.Revision
+		}
+		if expectedRev != webuiutils.ConfigRevision(rows) {
+			writeChatFailure(w, http.StatusConflict, "聊天流 Prompt 版本不一致，请刷新后重试")
+			return
+		}
+		if index >= len(prompts) || !chatPromptMatches(prompts[index], record) {
+			writeChatFailure(w, http.StatusNotFound, "未找到当前聊天流的 Prompt")
+			return
+		}
+		prompts[index] = nextPrompt
 	}
 	values := make([]any, len(prompts))
 	for index, item := range prompts {
@@ -529,6 +540,20 @@ func (d Deps) handleChatUpsertPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.writeChatSessionDetail(w, record)
+}
+
+func chatPromptRowsForRecord(prompts []map[string]any, record *chatsession.Record) []map[string]any {
+	rows := make([]map[string]any, 0)
+	for idx, item := range prompts {
+		if !chatPromptMatches(item, record) {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"index": idx, "platform": item["platform"], "item_id": item["item_id"],
+			"rule_type": item["rule_type"], "prompt": item["prompt"],
+		})
+	}
+	return rows
 }
 
 func chatPromptMatches(item map[string]any, record *chatsession.Record) bool {
@@ -567,8 +592,14 @@ func (d Deps) handleChatDeletePrompt(w http.ResponseWriter, r *http.Request) {
 			prompts = append(prompts, item)
 		}
 	}
+	rows := chatPromptRowsForRecord(prompts, record)
+	expectedRev := r.URL.Query().Get("revision")
+	if expectedRev != webuiutils.ConfigRevision(rows) {
+		writeChatFailure(w, http.StatusConflict, "聊天流 Prompt 版本不一致，请刷新后重试")
+		return
+	}
 	if index >= len(prompts) || !chatPromptMatches(prompts[index], record) {
-		writeChatFailure(w, http.StatusNotFound, "未找到可删除的当前聊天流 Prompt")
+		writeChatFailure(w, http.StatusNotFound, "未找到当前聊天流的 Prompt")
 		return
 	}
 	prompts = append(prompts[:index], prompts[index+1:]...)

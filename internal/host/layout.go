@@ -30,6 +30,44 @@ type Workspace struct {
 // HostDirectory 宿主目录
 func (w Workspace) HostDirectory() string { return filepath.Join(w.Root, "host") }
 
+func importJournalPath(bot BotRecord) string {
+	return filepath.Join(bot.Directory, "temp", "data-import", "transaction.json")
+}
+
+// ArchivePending 判断指定 Bot 是否存在未完成的归档目录
+func (w Workspace) ArchivePending(botID string) bool {
+	archive := filepath.Join(w.HostDirectory(), "archives", botID)
+	info, err := os.Stat(archive)
+	return err == nil && info.IsDir()
+}
+
+// pendingImportError 只有事务记录已移除才允许重新使用实例，读取失败须报告给调用方
+func pendingImportError(bot BotRecord) string {
+	journal := importJournalPath(bot)
+	_, err := os.Lstat(journal)
+	if err == nil {
+		return "Bot 存在未完成的导入恢复，请先完成恢复"
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return fmt.Sprintf("无法检查 Bot 导入恢复状态：%v", err)
+}
+
+// OperationBlocker 只允许对应的恢复操作继续处理尚未完成的文件事务
+func (w Workspace) OperationBlocker(bot BotRecord, retry string) string {
+	if w.ArchivePending(bot.BotID) {
+		if retry == "archive" {
+			return ""
+		}
+		return "Bot 存在未完成的归档，请先重试归档"
+	}
+	if retry != "import" {
+		return pendingImportError(bot)
+	}
+	return ""
+}
+
 // MovedTarget adopt --mode move 后旧目录记录的新位置
 func MovedTarget(directory string) string {
 	raw, err := os.ReadFile(filepath.Join(directory, MovedMarker))
@@ -83,8 +121,22 @@ func OpenWorkspace(root string) (Workspace, error) {
 	}
 	var webuiMigrationError string
 	for _, bot := range bots {
-		if err := recoverImport(bot, workspace.HostDirectory()); err != nil {
-			return Workspace{}, err
+		if pendingImportError(bot) != "" {
+			instanceLease, err := LockInstance(bot.Directory)
+			if err != nil {
+				return Workspace{}, err
+			}
+			modelLease, err := lockModelConfig(workspace.HostDirectory())
+			if err != nil {
+				instanceLease.Release()
+				return Workspace{}, err
+			}
+			recoverErr := recoverImport(bot, workspace.HostDirectory())
+			modelLease.Release()
+			instanceLease.Release()
+			if recoverErr != nil {
+				return Workspace{}, recoverErr
+			}
 		}
 		var credentialsPath string
 		if sameFilePath(bot.Directory, resolved) {

@@ -21,7 +21,6 @@ type marketplaceInstallRequest struct {
 	PluginID      string  `json:"plugin_id"`
 	RepositoryURL string  `json:"repository_url"`
 	Branch        *string `json:"branch"`
-	MirrorID      *string `json:"mirror_id"`
 	Version       *string `json:"version"`
 }
 
@@ -37,7 +36,6 @@ type marketplaceUpdateRequest struct {
 	PluginID       string  `json:"plugin_id"`
 	RepositoryURL  string  `json:"repository_url"`
 	Branch         *string `json:"branch"`
-	MirrorID       *string `json:"mirror_id"`
 	Version        *string `json:"version"`
 }
 
@@ -135,12 +133,8 @@ func (d Deps) handlePluginMarketplaceInstall(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if target != nil {
-			mirrorID := ""
-			if body.MirrorID != nil {
-				mirrorID = *body.MirrorID
-			}
 			result, err := service.InstallRelease(
-				r.Context(), pluginID, entry, target, false, *body.Version == "latest", mirrorID, false, nil)
+				r.Context(), pluginID, entry, target, false, *body.Version == "latest", "", false, nil)
 			if err != nil {
 				writeInstallFailure(w, err)
 				return
@@ -154,11 +148,7 @@ func (d Deps) handlePluginMarketplaceInstall(w http.ResponseWriter, r *http.Requ
 	if body.Branch != nil {
 		branch = *body.Branch
 	}
-	mirrorID := ""
-	if body.MirrorID != nil {
-		mirrorID = *body.MirrorID
-	}
-	result, err := service.InstallFromBranch(r.Context(), pluginID, body.RepositoryURL, branch, mirrorID)
+	result, err := service.InstallFromBranch(r.Context(), pluginID, body.RepositoryURL, branch, "")
 	if err != nil {
 		writeInstallFailure(w, err)
 		return
@@ -253,17 +243,12 @@ func (d Deps) handlePluginMarketplaceUpdate(w http.ResponseWriter, r *http.Reque
 	if body.Branch != nil {
 		branch = *body.Branch
 	}
-	mirrorID := ""
-	if body.MirrorID != nil {
-		mirrorID = *body.MirrorID
-	}
 	result, err := service.Update(r.Context(), pluginmarket.UpdateRequest{
 		Force:          body.Force,
 		ExpectedCommit: body.ExpectedCommit,
 		PluginID:       pluginID,
 		RepositoryURL:  body.RepositoryURL,
 		Branch:         &branch,
-		MirrorID:       mirrorID,
 		Version:        body.Version,
 	})
 	if err != nil {

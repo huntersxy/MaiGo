@@ -57,7 +57,7 @@ func (h *Host) RouteMessage(ctx context.Context, pluginID string, payload protoc
 	state, ok := h.MessageGatewayState(pluginID, entry.Name)
 	if !ok || !state.Ready {
 		return false, nil, &GatewayRPCError{
-			Code:    string(protocol.ErrorCodeMethodNotAllowed),
+			Code:    string(protocol.ErrorCodeBackPressure),
 			Message: fmt.Sprintf("消息网关 %s 尚未就绪，不能注入外部消息", entry.FullName),
 		}
 	}

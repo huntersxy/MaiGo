@@ -105,6 +105,7 @@ func ModelConfigFromMaiBotFile(file maibot.ModelConfigFile, modelName string) (M
 		CachePriceIn:          info.CachePriceIn,
 		PriceOut:              info.PriceOut,
 		PricePeriods:          modelPricePeriods(info.PricePeriods),
+		PriceExcludedDates:    append([]string(nil), info.PriceExcludedDates...),
 	}
 	return cfg, nil
 }
@@ -122,6 +123,7 @@ func modelPricePeriods(periods []maibot.ModelPricePeriod) []ModelPricePeriod {
 			PriceIn:      period.PriceIn,
 			PriceOut:     period.PriceOut,
 			CachePriceIn: period.CachePriceIn,
+			WeekdaysOnly: period.WeekdaysOnly,
 		})
 	}
 	return out

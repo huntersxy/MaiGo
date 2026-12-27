@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/cloudwego/eino/schema"
@@ -57,9 +58,11 @@ type chatCompletionsStreamBuilder struct {
 	occupiedCallIDs []string
 	// requestID 本次流式响应的上游请求编号，供流内错误事件对账
 	requestID string
+	recorder  *snapshotAttemptRecorder
+	started   time.Time
 }
 
-func newChatCompletionsStreamBuilder(client *chatCompletionsClient, maxTokens *int, toolInfos []*schema.ToolInfo, toolChoice string, occupiedCallIDs []string, requestID string) *chatCompletionsStreamBuilder {
+func newChatCompletionsStreamBuilder(client *chatCompletionsClient, maxTokens *int, toolInfos []*schema.ToolInfo, toolChoice string, occupiedCallIDs []string, requestID string, recorder *snapshotAttemptRecorder, started time.Time) *chatCompletionsStreamBuilder {
 	return &chatCompletionsStreamBuilder{
 		client:          client,
 		mode:            client.reasoningParseMode,
@@ -70,6 +73,8 @@ func newChatCompletionsStreamBuilder(client *chatCompletionsClient, maxTokens *i
 		toolChoice:      toolChoice,
 		occupiedCallIDs: occupiedCallIDs,
 		requestID:       requestID,
+		recorder:        recorder,
+		started:         started,
 	}
 }
 
@@ -85,6 +90,12 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) error 
 	}
 	if chunk.Usage != nil {
 		b.usage = chunk.Usage
+		if b.recorder != nil {
+			details := chatUsageDetails(chunk.Usage)
+			if tokenUsage := chatTokenUsage(chunk.Usage, details); tokenUsage != nil {
+				b.recorder.SetReportedUsage(b.started, tokenUsage, details)
+			}
+		}
 	}
 	if len(chunk.Choices) > 0 {
 		choice := chunk.Choices[0]
@@ -249,6 +260,10 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	}
 	content := strings.TrimSpace(b.content.String())
 	reasoning := strings.TrimSpace(b.reasoning.String())
+	truncationReason := toolTruncationReason(b.finishReason)
+	if truncationReason != "" && len(b.tools) > 0 {
+		return nil, false, &ParseError{Message: truncationReason}
+	}
 	calls, err := b.buildToolCalls()
 	if err != nil {
 		return nil, false, err
@@ -269,7 +284,11 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	if len(blocks) == 0 && b.usage == nil {
 		return nil, false, nil
 	}
-	message, err := normalizeTextToolCalls(b.message(blocks), b.toolInfos, b.toolChoice, b.occupiedCallIDs)
+	msg := b.message(blocks)
+	if truncationReason != "" {
+		msg.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+	}
+	message, err := normalizeTextToolCalls(msg, b.toolInfos, b.toolChoice, b.occupiedCallIDs)
 	if err != nil {
 		return nil, false, &ParseError{Message: err.Error(), Err: err}
 	}

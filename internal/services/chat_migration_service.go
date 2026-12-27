@@ -107,8 +107,12 @@ func PreviewChatMigration(ctx context.Context, source, target string) (map[strin
 	sourceGroups := store.SourceRows(snapshot, "sharing_group_members", source)
 	targetGroups := store.SourceRows(snapshot, "sharing_group_members", target)
 	if len(sourceGroups) > 0 && !sameSharingGroups(sourceGroups, targetGroups) {
+		groups, err := ListSharingGroupsChecked(ctx)
+		if err != nil {
+			return nil, err
+		}
 		groupNames := map[string]string{}
-		for _, group := range ListSharingGroups(ctx) {
+		for _, group := range groups {
 			groupNames[group.ID] = group.Name
 		}
 		conflicts = append(conflicts, map[string]any{
@@ -397,11 +401,10 @@ func ExecuteChatMigration(ctx context.Context, jobID string) error {
 		return chatMigrationFail(ctx, jobID, payload, err, &paused, sessions)
 	}
 	if rendered != string(raw) {
-		payload["config_started"] = true
-		if err := store.Update(ctx, jobID, "configuration", payload, ""); err != nil {
-			return chatMigrationFail(ctx, jobID, payload, err, &paused, sessions)
-		}
-		if err := ReplaceChatMigrationConfig(ChatMigrationConfigPath, MigrationDigest(string(raw)), rendered); err != nil {
+		if err := ReplaceChatMigrationConfigWithHook(ChatMigrationConfigPath, MigrationDigest(string(raw)), rendered, func() error {
+			payload["config_started"] = true
+			return store.Update(ctx, jobID, "configuration", payload, "")
+		}); err != nil {
 			return chatMigrationFail(ctx, jobID, payload, err, &paused, sessions)
 		}
 		if ReloadChatMigrationConfig != nil {
@@ -446,30 +449,25 @@ func chatMigrationFail(ctx context.Context, jobID string, payload map[string]any
 }
 
 func rollbackChatMigration(ctx context.Context, jobID string, payload map[string]any) error {
+	var errs []error
 	if started, _ := payload["config_started"].(bool); started {
-		raw, err := os.ReadFile(ChatMigrationConfigPath)
-		if err != nil {
-			return err
-		}
 		configPayload, _ := payload["config"].(map[string]any)
 		original := fmt.Sprint(configPayload["raw"])
 		rendered := fmt.Sprint(payload["rendered_config"])
-		if string(raw) != original {
-			if err := ReplaceChatMigrationConfig(ChatMigrationConfigPath, MigrationDigest(rendered), original); err != nil {
-				return err
-			}
-			if ReloadChatMigrationConfig != nil {
-				if err := ReloadChatMigrationConfig(ctx); err != nil {
-					return fmt.Errorf("恢复配置热重载失败: %w", err)
-				}
+		if err := RestoreChatMigrationConfig(ChatMigrationConfigPath, original, rendered); err != nil {
+			errs = append(errs, err)
+		} else if ReloadChatMigrationConfig != nil {
+			if err := ReloadChatMigrationConfig(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("恢复配置热重载失败: %w", err))
 			}
 		}
 	}
 	if started, _ := payload["memory_started"].(bool); started {
-		_, err := chatMigrationMemory(ctx, "restore", map[string]any{"job_id": jobID})
-		return err
+		if _, err := chatMigrationMemory(ctx, "restore", map[string]any{"job_id": jobID}); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func finalizeChatMigration(ctx context.Context, jobID string) error {

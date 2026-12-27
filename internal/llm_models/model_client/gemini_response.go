@@ -97,6 +97,21 @@ func geminiInBandError(apiErr geminiAPIError) error {
 	return &HTTPStatusError{StatusCode: status, Message: apiErr.Message, Op: "gemini"}
 }
 
+// checkGeminiToolCompletion 仅允许正常结束（STOP）的 Gemini 响应产生工具调用
+func checkGeminiToolCompletion(finishReason, content string, toolCallCount int) (string, error) {
+	if finishReason == "STOP" {
+		return "", nil
+	}
+	reason := fmt.Sprintf("Gemini 工具调用未完整结束，finish_reason=%s", finishReason)
+	if toolCallCount > 0 {
+		return "", &ParseError{Message: reason}
+	}
+	if finishReason == "MAX_TOKENS" {
+		warnGeminiMaxTokens(finishReason, content, toolCallCount)
+	}
+	return reason, nil
+}
+
 // toAgenticMessage 把非流式响应转换成 eino 消息
 // 顺序对齐 MaiBot build_portable_output_items：reasoning → content → tool_calls
 func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
@@ -106,7 +121,10 @@ func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
 	}
 	content := strings.TrimSpace(visible)
 	reasoningText := strings.TrimSpace(reasoning)
-	warnGeminiMaxTokens(finishReason, content, len(calls))
+	truncationReason, err := checkGeminiToolCompletion(finishReason, content, len(calls))
+	if err != nil {
+		return nil, err
+	}
 	if content == "" && reasoningText == "" && len(calls) == 0 {
 		return nil, &EmptyResponseError{Message: "响应中既无文本内容也无工具调用"}
 	}
@@ -121,11 +139,18 @@ func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
 	for _, call := range calls {
 		blocks = append(blocks, geminiToolCallBlock(call, signatures[call.CallID]))
 	}
+	extra := geminiMessageSignatureExtra(signatures)
+	if truncationReason != "" {
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra[truncationReasonExtraKey] = truncationReason
+	}
 	return &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
 		ResponseMeta:  geminiResponseMeta(c.UsageMetadata, finishReason),
-		Extra:         geminiMessageSignatureExtra(signatures),
+		Extra:         extra,
 	}, nil
 }
 
@@ -302,11 +327,13 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	return message, true, nil
 }
 
-// finish 流结束校验：完全空响应按 MaiBot 语义报 EmptyResponseError
+// finish 流结束校验：拒绝截断的工具调用，完全空响应报 EmptyResponseError
 func (b *geminiStreamBuilder) finish() error {
 	content := strings.TrimSpace(b.content.String())
 	reasoning := strings.TrimSpace(b.reasoning.String())
-	warnGeminiMaxTokens(b.finishReason, content, len(b.calls))
+	if _, err := checkGeminiToolCompletion(b.finishReason, content, len(b.calls)); err != nil {
+		return err
+	}
 	if content == "" && reasoning == "" && len(b.calls) == 0 {
 		return &EmptyResponseError{Message: "响应中既无文本内容也无工具调用"}
 	}

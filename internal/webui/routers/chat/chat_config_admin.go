@@ -9,6 +9,7 @@ import (
 
 	"MaiGo/internal/chat/session"
 	maibotcfg "MaiGo/internal/config/maibot"
+	webuiutils "MaiGo/internal/webui/utils"
 )
 
 // chatConfigDoc 读取实例 bot_config.toml；缺失时返回空文档，详情回落默认值
@@ -361,6 +362,7 @@ func chatPromptDetails(doc map[string]any, rec *chatsession.Record) map[string]a
 	return map[string]any{
 		"base_prompt_type": baseType, "base_prompt_title": baseTitle,
 		"base_prompt": basePrompt, "chat_prompts": chatPrompts,
+		"revision": webuiutils.ConfigRevision(chatPrompts),
 	}
 }
 

@@ -42,7 +42,7 @@ func (d Deps) handleStatisticsChats(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "记忆管理器未初始化")
 		return
 	}
-	hours := queryInt(r, "hours", 24, 1, 168)
+	hours := queryInt(r, "hours", 24, 1, 720)
 	limit := queryInt(r, "limit", 10, 1, 100)
 	since := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
 	var pending map[string]int64
@@ -61,27 +61,4 @@ func (d Deps) handleStatisticsChats(w http.ResponseWriter, r *http.Request) {
 		"limit":   limit,
 		"data":    rows,
 	})
-}
-
-func (d Deps) handleStatisticsModels(w http.ResponseWriter, r *http.Request) {
-	if !d.requireAuth(w, r) {
-		return
-	}
-	// FastAPI 在进入端点前完成 Query 校验，因此先解析 hours 再判断依赖
-	hours, ok := statisticsHours(w, r)
-	if !ok {
-		return
-	}
-	if d.Memory == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "记忆管理器未初始化")
-		return
-	}
-	end := d.now()
-	start := end.Add(-time.Duration(hours) * time.Hour)
-	rows, err := stats.GetModelStatistics(r.Context(), d.Memory.GetDB(), start, end)
-	if err != nil {
-		writeInternalError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, rows)
 }

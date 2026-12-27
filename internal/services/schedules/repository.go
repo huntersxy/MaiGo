@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -279,6 +280,86 @@ func (repo *Repository) list(sessionID string, includeCompleted bool) ([]map[str
 	return items, nil
 }
 
+func (repo *Repository) dueSessions(kind *string) []string {
+	now := float64(time.Now().UnixNano()) / 1e9
+	ids := repo.sessionIDs()
+	due := make([]string, 0)
+	for _, id := range ids {
+		store := repo.stores[id]
+		if store == nil {
+			continue
+		}
+		if err := store.FlushReceipts(); err != nil {
+			continue
+		}
+		if store.HasDue(now, kind) {
+			due = append(due, id)
+		}
+	}
+	return due
+}
+
+func executeStoreCommand(store *TodoStore, command map[string]any) (map[string]any, error) {
+	switch asString(command["action"]) {
+	case "list":
+		includeCompleted, _ := command["include_completed"].(bool)
+		return map[string]any{"items": store.List(includeCompleted)}, nil
+	case "image":
+		data, err := store.Image(asString(command["image_id"]))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"data_url": data}, nil
+	case "add":
+		options, _ := command["options"].(map[string]any)
+		item, err := store.Add(asString(command["text"]), options)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"item": item}, nil
+	case "update":
+		var text *string
+		if raw, exists := command["text"]; exists {
+			value := asString(raw)
+			text = &value
+		}
+		options, _ := command["options"].(map[string]any)
+		item, err := store.Update(asString(command["todo_id"]), text, options)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"item": item}, nil
+	case "complete":
+		todoID := asString(command["todo_id"])
+		if err := store.Done(todoID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"completed": todoID}, nil
+	case "cancel":
+		todoID := asString(command["todo_id"])
+		if err := store.Cancel(todoID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"cancelled": todoID}, nil
+	case "delete":
+		todoID := asString(command["todo_id"])
+		if err := store.Delete(todoID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": todoID}, nil
+	case "claim_condition":
+		item, err := store.ClaimCondition(
+			asString(command["todo_id"]), asString(command["revision"]), asString(command["evidence"]),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"item": item}, nil
+	default:
+		return nil, errors.New("未知待办操作")
+	}
+}
+
 func (repo *Repository) execute(ctx context.Context, command map[string]any, sessionID string, hooks Hooks) (map[string]any, error) {
 	options, _ := command["options"].(map[string]any)
 	switch asString(command["action"]) {
@@ -289,12 +370,6 @@ func (repo *Repository) execute(ctx context.Context, command map[string]any, ses
 	case "image":
 		data, err := readImage(filepath.Join(repo.directory, "todo_images"), asString(command["image_id"]))
 		return map[string]any{"data_url": data}, err
-	case "claim_due":
-		store, err := repo.sessionStore(sessionID)
-		if err != nil {
-			return nil, err
-		}
-		return ExecuteTodo(store, command)
 	case "add":
 		target := sessionID
 		if target == "" {
@@ -334,7 +409,7 @@ func (repo *Repository) execute(ctx context.Context, command map[string]any, ses
 		}
 		command = copyAnyMap(command)
 		command["options"] = options
-		return ExecuteTodo(store, command)
+		return executeStoreCommand(store, command)
 	default:
 		store, _, err := repo.find(sessionID, asString(command["todo_id"]))
 		if err != nil {
@@ -344,7 +419,7 @@ func (repo *Repository) execute(ctx context.Context, command map[string]any, ses
 		if actual, present := options["session_id"]; present && actual != owner {
 			return nil, errors.New("不能修改日程所属聊天")
 		}
-		return ExecuteTodo(store, command)
+		return executeStoreCommand(store, command)
 	}
 }
 
@@ -358,10 +433,8 @@ func (repo *Repository) find(sessionID, todoID string) (*TodoStore, map[string]a
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, item := range store.List(true) {
-			if item["id"] == todoID {
-				return store, item, nil
-			}
+		if item, ok := store.Get(todoID); ok {
+			return store, item, nil
 		}
 	}
 	return nil, nil, errors.New("当前聊天中不存在此日程，请先查询真实 ID")

@@ -175,18 +175,24 @@ func (s *AMemorixHostService) invokeSearchMemory(ctx context.Context, kernel Hos
 	if mode == "" {
 		mode = "search"
 	}
+	purpose := payloadString(payload, "purpose")
+	if purpose == "" {
+		purpose = "memory"
+	}
 	req := HostKernelSearchRequest{
-		Query:         payloadString(payload, "query"),
-		Limit:         limit,
-		Mode:          mode,
-		ChatID:        searchChatID,
-		SharedChatIDs: sharedChatIDs,
-		PersonID:      payloadString(payload, "person_id"),
-		TimeStart:     payload["time_start"],
-		TimeEnd:       payload["time_end"],
-		RespectFilter: payloadBool(payload, "respect_filter", true),
-		UserID:        payloadTrimmed(payload, "user_id"),
-		GroupID:       payloadTrimmed(payload, "group_id"),
+		Query:           payloadString(payload, "query"),
+		Limit:           limit,
+		Mode:            mode,
+		ChatID:          searchChatID,
+		SharedChatIDs:   sharedChatIDs,
+		PersonID:        payloadString(payload, "person_id"),
+		TimeStart:       payload["time_start"],
+		TimeEnd:         payload["time_end"],
+		RespectFilter:   payloadBool(payload, "respect_filter", true),
+		UserID:          payloadTrimmed(payload, "user_id"),
+		GroupID:         payloadTrimmed(payload, "group_id"),
+		Purpose:         purpose,
+		InstallationIDs: payloadStrings(payload, "installation_ids"),
 	}
 	return kernel.SearchMemory(ctx, req)
 }

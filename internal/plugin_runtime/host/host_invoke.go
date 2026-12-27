@@ -409,12 +409,7 @@ func (h *Host) inspectNativePluginConfig(pluginID string, configData map[string]
 			return InspectPluginConfigResult{Success: false, ConfigError: err.Error(), DefaultConfig: defaultConfig, ConfigSchema: configSchema}, nil
 		}
 	}
-	enabled := false
-	if section, ok := normalized["plugin"].(map[string]any); ok {
-		if value, exists := section["enabled"].(bool); exists {
-			enabled = value
-		}
-	}
+	enabled := IsPluginConfigEnabled(normalized)
 	return InspectPluginConfigResult{
 		Success:          true,
 		DefaultConfig:    defaultConfig,

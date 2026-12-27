@@ -271,6 +271,30 @@ func (r *FocusToolRouter) Definitions() []map[string]any {
 	return definitions
 }
 
+// KnowledgeChatIDs 返回当前可使用内置知识检索的会话 ID 列表
+func (r *FocusToolRouter) KnowledgeChatIDs() []string {
+	if r == nil || r.group == nil {
+		return nil
+	}
+	members := r.group.Members()
+	seen := make(map[string]struct{})
+	for _, route := range r.routes {
+		for sid, spec := range route.Variants {
+			if spec.Provider == maisaka.BuiltinProviderName && spec.Name == "query_memory" {
+				if member, ok := members[sid]; ok && r.group.IsMemberValid(member) {
+					seen[sid] = struct{}{}
+				}
+			}
+		}
+	}
+	ids := make([]string, 0, len(seen))
+	for sid := range seen {
+		ids = append(ids, sid)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // DeferredNotice 未默认暴露工具的可发现提示
 func (r *FocusToolRouter) DeferredNotice() string {
 	if r == nil || r.group == nil {

@@ -391,6 +391,42 @@ func (s *ProfileAdminService) MemoryProfileAdmin(ctx context.Context, action str
 		return nil, fmt.Errorf("人物画像服务未初始化")
 	}
 	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "list_writeback_candidates":
+		personID := strings.TrimSpace(asString(payload["person_id"]))
+		limit := intOr(payload["limit"], 20, 1)
+		if limit > 100 {
+			limit = 100
+		}
+		items, err := store.ListWritebackCandidates(personID, limit)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"success": true, "items": items}, nil
+	case "list_attributions":
+		personID := strings.TrimSpace(asString(payload["person_id"]))
+		state := strings.TrimSpace(asString(payload["state"]))
+		limit := intOr(payload["limit"], 20, 1)
+		if limit > 100 {
+			limit = 100
+		}
+		items, err := store.ListAttributions(personID, state, limit)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"success": true, "items": items}, nil
+	case "review_attribution":
+		err := store.ReviewAttribution(
+			strings.TrimSpace(asString(payload["paragraph_hash"])),
+			strings.TrimSpace(asString(payload["person_id"])),
+			asString(payload["fact"]),
+			strings.TrimSpace(asString(payload["revision"])),
+			asStringList(payload["previous_message_ids"]),
+			asStringList(payload["message_ids"]),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"success": true}, nil
 	case "resolve_identity":
 		personID, err := service.ResolvePersonID(ctx, strings.TrimSpace(asString(payload["identifier"])))
 		if err != nil {

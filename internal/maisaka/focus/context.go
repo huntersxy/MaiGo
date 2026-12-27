@@ -540,23 +540,33 @@ func PurgeSession(sessionID string, excluded map[string]struct{}, root string) e
 				kept = append(kept, entry)
 			}
 		}
+		changed := len(kept) != len(payload.Entries)
 		payload.Entries = kept
-		delete(payload.Considered, sessionID)
+		if _, exists := payload.Considered[sessionID]; exists {
+			delete(payload.Considered, sessionID)
+			changed = true
+		}
 		seen := payload.Seen[:0]
 		for _, key := range payload.Seen {
 			if !strings.HasPrefix(key, sessionID+"\x00") {
 				seen = append(seen, key)
 			}
 		}
-		payload.Seen = seen
+		if len(seen) != len(payload.Seen) {
+			payload.Seen = seen
+			changed = true
+		}
 		if payload.WaitSessionID != nil && *payload.WaitSessionID == sessionID {
 			payload.WaitUntil = nil
 			payload.WaitSessionID = nil
 			payload.WaitToken = nil
 			payload.ConsecutiveWaits = 0
+			changed = true
 		}
-		if err := store.write(&payload); err != nil {
-			return err
+		if changed {
+			if err := store.write(&payload); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

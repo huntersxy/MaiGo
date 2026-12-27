@@ -40,6 +40,8 @@ type SearchRequest struct {
 	UseExplicitScope bool
 	UserID           string
 	GroupID          string
+	Purpose          string
+	InstallationIDs  []string
 }
 
 // RecentChatContextRequest 对应 retrieve_recent_chat_context

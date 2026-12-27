@@ -13,22 +13,30 @@ import (
 	"encoding/hex"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/disintegration/imaging"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
 
 	"MaiGo/internal/common/media"
 )
 
-// relayImageDir 工作区内放传话图片的子目录，对齐 Python 的 relay_images
-const relayImageDir = "relay_images"
+const (
+	// relayImageDir 工作区内放传话图片的子目录，对齐 Python 的 relay_images
+	relayImageDir = "relay_images"
+	// OutboundACPMaxImageBytes 压缩后出站单图原始字节上限（经 Base64 编码后约 2.67 MiB）
+	OutboundACPMaxImageBytes = 2_100_000
+	outboundJPEGMaxDimension = 65500
+)
 
 // relayHashPattern 工作区图片的 hash 形式，对齐 Python 的 [a-f0-9]{64}
 var relayHashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -55,11 +63,16 @@ type ImageResolver interface {
 	ResolveWorkspacePath(reference string) (string, error)
 }
 
+// FallbackImageResolver 可选能力：内存索引未命中时从持久化聊天历史回溯图片引用
+type FallbackImageResolver interface {
+	ResolveFallbackImage(ctx context.Context, reference string) ([]media.Ref, error)
+}
+
 // ResolveRelayImages 解析传话图片引用
 //
 // 对齐 Python resolve_images：引用必须是非空字符串列表；
 // 空列表直接返回；每个引用先在会话图片索引里找，找不到再按
-// 「截图」「工作区 hash 文件」的顺序解析，都不匹配则报错。
+// 「持久化历史回溯」「工作区 hash 文件」「工作区路径」的顺序解析，都不匹配则报错。
 func ResolveRelayImages(ctx context.Context, resolver ImageResolver, references []string) ([]RelayImage, error) {
 	if resolver == nil {
 		if len(references) == 0 {
@@ -76,69 +89,84 @@ func ResolveRelayImages(ctx context.Context, resolver ImageResolver, references 
 		return nil, nil
 	}
 
+	isOutbound := !resolver.AllowAgentOnlyRefs()
 	available := resolver.SourceImages()
 	workspace := strings.TrimSpace(resolver.Workspace())
 	out := make([]RelayImage, 0, len(references))
 
 	for _, reference := range references {
-		reference = strings.TrimSpace(reference)
+		ref := strings.TrimSpace(reference)
 
-		// 1) 当前会话的图片索引命中，可能一对多
-		if refs, ok := available[reference]; ok && len(refs) > 0 {
-			for _, item := range refs {
+		if isOutbound {
+			var matched []media.Ref
+			if refs, ok := available[reference]; ok && len(refs) > 0 {
+				matched = refs
+			} else if refs, ok := available[ref]; ok && len(refs) > 0 {
+				matched = refs
+			}
+			if len(matched) == 0 {
+				if fb, ok := resolver.(FallbackImageResolver); ok {
+					fallbackRefs, err := fb.ResolveFallbackImage(ctx, ref)
+					if err != nil {
+						return nil, err
+					}
+					matched = fallbackRefs
+				}
+			}
+			if len(matched) == 0 {
+				return nil, fmt.Errorf("当前聊天上下文中没有图片：%s；请使用带图消息 ID 或图片 hash", reference)
+			}
+			for _, item := range matched {
 				data, err := readMediaRef(item)
 				if err != nil {
 					return nil, err
 				}
-				image, err := saveRelayImage(workspace, data, item.Mime)
+				saved, err := saveRelayImage(workspace, data, item.Mime, true)
 				if err != nil {
 					return nil, err
 				}
-				out = append(out, image)
+				out = append(out, saved)
 			}
 			continue
 		}
 
-		// 2/3) 工作区 hash、工作区路径仅 Agent 自身可用
-		if resolver.AllowAgentOnlyRefs() {
-			if relayHashPattern.MatchString(reference) {
-				pattern := filepath.Join(workspace, relayImageDir, reference+".*")
-				matches, err := filepath.Glob(pattern)
-				if err != nil {
-					return nil, err
-				}
-				if len(matches) != 1 {
-					return nil, fmt.Errorf("没有唯一的工作区图片：%s", reference)
-				}
-				data, err := os.ReadFile(matches[0])
-				if err != nil {
-					return nil, err
-				}
-				image, err := saveRelayImage(workspace, data, "")
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, image)
-				continue
-			}
-			path, err := resolver.ResolveWorkspacePath(reference)
+		// Agent 自身可用工作区 hash 与工作区路径
+		if relayHashPattern.MatchString(ref) {
+			pattern := filepath.Join(workspace, relayImageDir, ref+".*")
+			matches, err := filepath.Glob(pattern)
 			if err != nil {
 				return nil, err
 			}
-			if path != "" {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					return nil, err
-				}
-				image, err := saveRelayImage(workspace, data, "")
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, image)
-				continue
+			if len(matches) != 1 {
+				return nil, fmt.Errorf("没有唯一的工作区图片：%s", reference)
 			}
+			data, err := os.ReadFile(matches[0])
+			if err != nil {
+				return nil, err
+			}
+			saved, err := saveRelayImage(workspace, data, "", false)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, saved)
+			continue
 		}
-
+		path, err := resolver.ResolveWorkspacePath(ref)
+		if err != nil {
+			return nil, err
+		}
+		if path != "" {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			saved, err := saveRelayImage(workspace, data, "", false)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, saved)
+			continue
+		}
 		return nil, fmt.Errorf("当前聊天上下文中没有图片：%s；请使用带图消息 ID 或图片 hash", reference)
 	}
 	return out, nil
@@ -157,11 +185,65 @@ func readMediaRef(ref media.Ref) ([]byte, error) {
 	return data, nil
 }
 
+// fitOutboundImageBytes 将超过单图大小上限的出站图片压缩至限额内，避免被外部 ACP Agent 拒收。
+func fitOutboundImageBytes(data []byte, maxBytes int) ([]byte, error) {
+	if len(data) <= maxBytes {
+		return data, nil
+	}
+	decoded, err := imaging.Decode(bytes.NewReader(data), imaging.AutoOrientation(true))
+	if err != nil {
+		return nil, fmt.Errorf("传话附图解码失败: %w", err)
+	}
+	bounds := decoded.Bounds()
+	baseW, baseH := bounds.Dx(), bounds.Dy()
+	if baseW <= 0 || baseH <= 0 {
+		return nil, fmt.Errorf("图片尺寸无效")
+	}
+	// 扁平化为白底 RGB，避免透明通道转 JPEG 后变黑
+	rgb := image.NewRGBA(image.Rect(0, 0, baseW, baseH))
+	draw.Draw(rgb, rgb.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
+	draw.Draw(rgb, rgb.Bounds(), decoded, bounds.Min, draw.Over)
+
+	var img image.Image = rgb
+	if maxDim := max(baseW, baseH); maxDim > outboundJPEGMaxDimension {
+		ratio := float64(outboundJPEGMaxDimension) / float64(maxDim)
+		baseW = max(1, int(float64(baseW)*ratio))
+		baseH = max(1, int(float64(baseH)*ratio))
+		img = imaging.Resize(img, baseW, baseH, imaging.Lanczos)
+	}
+
+	bestLen := len(data)
+	scales := []float64{1.0, 0.85, 0.72, 0.6, 0.5, 0.4, 0.32, 0.25, 0.18, 0.12, 0.08, 0.05}
+	qualities := []int{88, 82, 75, 68, 60, 50}
+	for _, scale := range scales {
+		candidateImg := img
+		if scale < 1.0 {
+			targetW := max(1, int(float64(baseW)*scale))
+			targetH := max(1, int(float64(baseH)*scale))
+			candidateImg = imaging.Resize(img, targetW, targetH, imaging.Lanczos)
+		}
+		for _, quality := range qualities {
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, candidateImg, &jpeg.Options{Quality: quality}); err != nil {
+				continue
+			}
+			candidate := buf.Bytes()
+			if len(candidate) < bestLen {
+				bestLen = len(candidate)
+			}
+			if len(candidate) <= maxBytes {
+				return candidate, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("图片压缩后仍超过单图大小上限（%d > %d 字节）", bestLen, maxBytes)
+}
+
 // saveRelayImage 把图片写入工作区 relay_images
 //
 // 对齐 Python save()：文件名用内容哈希，扩展名取 MIME 子类型，
-// 并生成供模型阅读的引用文本。
-func saveRelayImage(workspace string, data []byte, mime string) (RelayImage, error) {
+// 出站超限图片自动压缩为 JPEG。
+func saveRelayImage(workspace string, data []byte, mime string, outbound bool) (RelayImage, error) {
 	if strings.TrimSpace(workspace) == "" {
 		return RelayImage{}, fmt.Errorf("Agent 工作区未配置")
 	}
@@ -171,6 +253,14 @@ func saveRelayImage(workspace string, data []byte, mime string) (RelayImage, err
 	suffix, err := verifyImageFormat(data, mime)
 	if err != nil {
 		return RelayImage{}, err
+	}
+	if outbound && len(data) > OutboundACPMaxImageBytes {
+		compressed, err := fitOutboundImageBytes(data, OutboundACPMaxImageBytes)
+		if err != nil {
+			return RelayImage{}, err
+		}
+		data = compressed
+		suffix = "jpeg"
 	}
 	// 对齐 Python ImageComponent: sha256(binary_data).hexdigest()
 	sum := sha256.Sum256(data)

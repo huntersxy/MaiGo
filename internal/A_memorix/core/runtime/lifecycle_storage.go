@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"MaiGo/internal/A_memorix/core/embedding"
 	"MaiGo/internal/A_memorix/core/retrieval"
 	"MaiGo/internal/A_memorix/core/storage"
@@ -174,6 +176,7 @@ func InitializeStorageAsync(ctx context.Context, plugin LifecyclePlugin, deps *L
 		return err
 	}
 	paragraphStore.SetMinTrainThreshold(minTrainThreshold)
+	paragraphStore.SetCacheBudgetMiB(lifecycleConfigInt(plugin, "embedding.paragraph_index_cache_mib", 0))
 	plugin.SetParagraphVectorStore(paragraphStore)
 
 	graphVectorStore, err := newLifecycleVectorStore(deps, storage.VectorStoreConfig{
@@ -185,6 +188,7 @@ func InitializeStorageAsync(ctx context.Context, plugin LifecyclePlugin, deps *L
 		return err
 	}
 	graphVectorStore.SetMinTrainThreshold(minTrainThreshold)
+	graphVectorStore.SetCacheBudgetMiB(lifecycleConfigInt(plugin, "embedding.graph_index_cache_mib", 0))
 	plugin.SetGraphVectorStore(graphVectorStore)
 
 	vectorPoolsConfig, _ := plugin.GetConfig("retrieval.vector_pools", map[string]any{}).(map[string]any)
@@ -210,12 +214,22 @@ func InitializeStorageAsync(ctx context.Context, plugin LifecyclePlugin, deps *L
 	if matrixFormatText == "csc" {
 		matrixFormat = storage.SparseMatrixFormatCSC
 	}
-	graphStore := newLifecycleGraphStore(deps, matrixFormat, filepath.Join(dataDir, "graph"))
+	graphDir := filepath.Join(dataDir, "graph")
+	snapshotRetention := lifecycleConfigInt(plugin, "storage.graph_snapshot_retention", storage.DefaultSnapshotRetention)
+	snapshotTmpMaxAgeHours := lifecycleConfigInt(plugin, "storage.graph_snapshot_tmp_max_age_hours", storage.DefaultSnapshotTmpMaxAgeHours)
+	graphStore := newLifecycleGraphStore(deps, matrixFormat, graphDir)
+	_ = graphStore.SetSnapshotRetentionConfig(snapshotRetention, snapshotTmpMaxAgeHours)
 	plugin.SetGraphStore(graphStore)
 	logger.Debug("图存储初始化完成")
 
 	metadataDir := filepath.Join(dataDir, "metadata")
 	metadataStore := newLifecycleMetadataStore(deps, metadataDir)
+	compactSQLiteCache := lifecycleConfigInt(plugin, "embedding.paragraph_index_cache_mib", 0) > 0
+	if compactSQLiteCache {
+		_ = metadataStore.SetCacheKiB(8192)
+	} else {
+		_ = metadataStore.SetCacheKiB(storage.DefaultCacheKiB)
+	}
 	if err := metadataStore.Connect(metadataDir, true); err != nil {
 		return err
 	}
@@ -325,11 +339,24 @@ func InitializeStorageAsync(ctx context.Context, plugin LifecyclePlugin, deps *L
 
 	if graphStore.HasData() {
 		if err := graphStore.Load(""); err != nil {
-			logger.Warning(fmt.Sprintf("加载图数据失败: %v", err))
+			if storage.IsCorruptSnapshotError(err) {
+				backupDir := filepath.Join(filepath.Dir(graphDir), "graph.corrupt-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+				logger.Warning(fmt.Sprintf("图快照损坏，将隔离到 %s 并从元数据重建: %v", backupDir, err))
+				if renameErr := os.Rename(graphDir, backupDir); renameErr != nil {
+					logger.Warning(fmt.Sprintf("隔离损坏图快照目录失败: %v", renameErr))
+				} else {
+					graphStore = newLifecycleGraphStore(deps, matrixFormat, graphDir)
+					_ = graphStore.SetSnapshotRetentionConfig(snapshotRetention, snapshotTmpMaxAgeHours)
+					plugin.SetGraphStore(graphStore)
+				}
+			} else {
+				logger.Warning(fmt.Sprintf("加载图数据失败: %v", err))
+			}
 		} else {
 			logger.Debug(fmt.Sprintf("图数据已加载，共 %d 个节点", graphStore.NumNodes()))
 		}
 	}
+	graphStore.CleanupStaleSnapshotTemps()
 
 	logger.Info(fmt.Sprintf("知识库数据目录: %s", dataDir))
 	return nil

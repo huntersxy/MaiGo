@@ -479,3 +479,96 @@ func parseJargonOwners(raw *string) map[string]struct{} {
 	}
 	return owners
 }
+
+// JargonLearningItem 单条黑话学习收集请求
+type JargonLearningItem struct {
+	Content  string
+	Evidence [][]map[string]string
+	Excerpts []string
+}
+
+// JargonLearningResult 单条黑话学习收集结果
+type JargonLearningResult struct {
+	Row     *memory.Jargon
+	Created bool
+}
+
+const jargonLearningBatchSize = 200
+
+// CollectJargonLearningBatch 在单个事务内按 200 条分批写入黑话学习记录
+func CollectJargonLearningBatch(db *gorm.DB, chat string, items []JargonLearningItem) ([]JargonLearningResult, error) {
+	if db == nil || len(items) == 0 {
+		return nil, nil
+	}
+	results := make([]JargonLearningResult, 0, len(items))
+	err := db.Transaction(func(tx *gorm.DB) error {
+		groups, err := storedJargonMembersTx(tx, chat)
+		if err != nil {
+			return err
+		}
+		kind, target := "chat", chat
+		if len(groups) == 1 {
+			kind, target = "group", groups[0]
+		}
+		for start := 0; start < len(items); start += jargonLearningBatchSize {
+			end := start + jargonLearningBatchSize
+			if end > len(items) {
+				end = len(items)
+			}
+			chunk := items[start:end]
+			terms := make([]string, 0, len(chunk))
+			seen := make(map[string]struct{}, len(chunk))
+			for _, item := range chunk {
+				term := strings.ToLower(strings.TrimSpace(item.Content))
+				if term == "" {
+					continue
+				}
+				if _, ok := seen[term]; !ok {
+					seen[term] = struct{}{}
+					terms = append(terms, term)
+				}
+			}
+			owners := make(map[string]*memory.Jargon, len(terms))
+			if len(groups) <= 1 && len(terms) > 0 {
+				var existing []memory.Jargon
+				if err := tx.Where("archived=FALSE AND scope_kind=? AND scope_id=? AND lower(trim(content)) IN ?", kind, target, terms).
+					Find(&existing).Error; err != nil {
+					return err
+				}
+				for i := range existing {
+					term := strings.ToLower(strings.TrimSpace(existing[i].Content))
+					owners[term] = &existing[i]
+				}
+			}
+			for _, item := range chunk {
+				content := strings.TrimSpace(item.Content)
+				term := strings.ToLower(content)
+				var row *memory.Jargon
+				created := false
+				if len(groups) <= 1 && term != "" {
+					row = owners[term]
+					if row == nil {
+						newRow := memory.Jargon{
+							Content:   content,
+							Meaning:   "",
+							ScopeKind: kind,
+							ScopeID:   target,
+						}
+						if err := tx.Create(&newRow).Error; err != nil {
+							return err
+						}
+						row = &newRow
+						owners[term] = row
+						created = true
+					}
+				}
+				results = append(results, JargonLearningResult{Row: row, Created: created})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}

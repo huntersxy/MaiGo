@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"MaiGo/internal/learners"
+	"MaiGo/internal/services"
 )
 
 var expressionSortValues = map[string]struct{}{"time": {}, "time_asc": {}, "created": {}, "created_asc": {}}
@@ -63,11 +64,57 @@ func (d Deps) handleExpressionList(w http.ResponseWriter, r *http.Request) {
 	if chatIDs != nil {
 		chatIDs = splitCommaValues(chatIDs)
 	}
+	chatID := strings.TrimSpace(r.URL.Query().Get("chat_id"))
+	if groupID := strings.TrimSpace(r.URL.Query().Get("group_id")); groupID != "" {
+		var matchedGroup *services.SharingGroupSnapshot
+		groups := services.ListSharingGroups(r.Context())
+		for i := range groups {
+			if groups[i].Enabled && groups[i].Capabilities["expression"] && groups[i].ID == groupID {
+				matchedGroup = &groups[i]
+				break
+			}
+		}
+		if matchedGroup == nil {
+			writeAPIError(w, http.StatusNotFound, "当前相通组已不存在，请重新选择")
+			return
+		}
+		if !services.SharingGroupIsGlobal(*matchedGroup) {
+			memberSet := services.SharingResolvedMembers(r.Context(), *matchedGroup)
+			if chatID != "" {
+				if _, exists := memberSet[chatID]; !exists {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"success": true, "total": 0, "page": page, "page_size": pageSize, "data": []any{},
+					})
+					return
+				}
+			}
+			if chatIDs != nil {
+				filtered := make([]string, 0, len(chatIDs))
+				for _, item := range chatIDs {
+					if _, exists := memberSet[item]; exists {
+						filtered = append(filtered, item)
+					}
+				}
+				chatIDs = filtered
+			} else {
+				chatIDs = make([]string, 0, len(memberSet))
+				for id := range memberSet {
+					chatIDs = append(chatIDs, id)
+				}
+			}
+			if len(chatIDs) == 0 {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success": true, "total": 0, "page": page, "page_size": pageSize, "data": []any{},
+				})
+				return
+			}
+		}
+	}
 	query := learners.ExpressionWebUIQuery{
 		Page:          page,
 		PageSize:      pageSize,
 		Search:        strings.TrimSpace(r.URL.Query().Get("search")),
-		ChatID:        strings.TrimSpace(r.URL.Query().Get("chat_id")),
+		ChatID:        chatID,
 		ChatIDs:       chatIDs,
 		ReviewFilter:  reviewFilter,
 		SortBy:        sortBy,

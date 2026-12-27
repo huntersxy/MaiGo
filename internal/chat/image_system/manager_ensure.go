@@ -93,6 +93,7 @@ func (m *Manager) upsertSavedImageRecord(ctx context.Context, image *ManagedImag
 	}
 	record.FullPath = storedPath
 	record.NoFileFlag = false
+	record.FileMissingSince = nil
 	record.LastUsedTime = &now
 	record.VLMProcessed = image.VLMProcessed
 	if record.RecordTime.IsZero() {

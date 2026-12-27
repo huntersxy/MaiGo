@@ -639,8 +639,14 @@ func (s *Service) Detail(ctx context.Context, pluginID string, forceRefresh bool
 	if err != nil {
 		return DetailResponse{}, err
 	}
-	source := catalogSource(metadata)
 	pluginMap := normalizedCatalogMap(plugin, true)
+	if cached.snapshot.IndexedIDs != nil && !cached.snapshot.IndexedIDs[plugin.MarketplaceID] {
+		return DetailResponse{}, fmt.Errorf("版本索引中没有插件 %s", plugin.MarketplaceID)
+	}
+	if len(plugin.Releases) > 0 {
+		return DetailResponse{Success: true, Metadata: metadata, Plugin: pluginMap, Releases: copyAnyMap(plugin.Releases)}, nil
+	}
+	source := catalogSource(metadata)
 	index, err := s.loadReleaseIndexWithSource(ctx, source, forceRefresh)
 	if err != nil {
 		return DetailResponse{}, err

@@ -890,6 +890,7 @@ func (e *ReasoningEngine) handlePlannerResponseActions(ctx context.Context, resp
 			runtime.AppendHistory(ContextMessage{
 				Role:          RoleUser,
 				Content:       reminder,
+				Source:        "planner_replan",
 				Timestamp:     nowTime(),
 				SessionID:     runtime.SessionID(),
 				LogicalTurnID: e.activeLogicalTurnID,
@@ -1211,8 +1212,27 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		if result.Success && result.StopAfterExecution {
 			shouldStopAfterExecution = true
 		}
-		// 对齐 Python：pause_execution 立即暂停本批，stop_after_execution 等整批结束
 		if pauseExecution, ok := result.Metadata["pause_execution"].(bool); ok && pauseExecution {
+			for _, skipped := range toolCalls[index+1:] {
+				skippedResult := ToolExecutionResult{
+					ToolName: skipped.Name,
+					Success:  false,
+					Message:  fmt.Sprintf("未执行：前面的工具 %s 已暂停本轮执行。", call.Name),
+				}
+				e.AppendToolExecutionResult(skipped, skippedResult, "", false)
+				skippedSummary := BuildToolResultSummary(skipped, skippedResult, "")
+				summaries = append(summaries, skippedSummary)
+				skippedInvocation := ToolInvocation{
+					ToolName:      skipped.Name,
+					Arguments:     skipped.Arguments,
+					CallID:        skipped.CallID,
+					LogicalTurnID: e.activeLogicalTurnID,
+					LatestThought: latestThought,
+					SessionID:     runtime.sessionID,
+					StreamID:      runtime.sessionID,
+				}
+				monitorResults = append(monitorResults, buildToolMonitorResult(skipped, skippedInvocation, skippedResult, runtime.CurrentActionToolSpec(skipped.Name), 0, skippedSummary))
+			}
 			e.appendToolPostHistoryMessages(deferredPostHistory)
 			return true, call.Name, summaries, monitorResults
 		}
@@ -1611,6 +1631,9 @@ func (e *ReasoningEngine) PostProcessChatHistoryAfterCycle(ctx context.Context, 
 		}
 	}
 	if len(result.RemovedMessages) > 0 && enableCompaction {
+		if ctx.Err() != nil {
+			return
+		}
 		if runtime.opts.Compactor == nil {
 			zap.L().Warn(runtime.logPrefix + " 历史压缩端口未初始化，直接裁切本批旧原文")
 		} else {
@@ -1649,7 +1672,7 @@ func (e *ReasoningEngine) PostProcessChatHistoryAfterCycle(ctx context.Context, 
 	if len(result.RemovedMessages) > 0 {
 		runtime.ClearPlannerRequestSnapshot()
 	}
-	if trimmedChatCount <= 0 || runtime.opts.Learners == nil {
+	if trimmedChatCount <= 0 || runtime.opts.Learners == nil || ctx.Err() != nil {
 		return
 	}
 	// 只把真正被裁掉的真实聊天消息交给学习，避免重复学习完整历史

@@ -77,6 +77,12 @@ func buildEpisodeQueryComponentsWithActiveCount(filter EpisodeQueryFilter, useJo
 		conditions = append(conditions, `(
 				LOWER(COALESCE(e.participants_json, '')) LIKE ?
 				OR EXISTS (
+					SELECT 1 FROM episode_paragraphs evidence
+					JOIN person_fact_verification proof ON proof.paragraph_hash = evidence.paragraph_hash
+					WHERE evidence.episode_id = e.episode_id
+					  AND proof.person_id = ? AND proof.state = 'verified'
+				)
+				OR EXISTS (
 					SELECT 1
 					FROM episode_paragraphs ep_person
 					JOIN paragraph_entities pe ON pe.paragraph_hash = ep_person.paragraph_hash
@@ -85,7 +91,7 @@ func buildEpisodeQueryComponentsWithActiveCount(filter EpisodeQueryFilter, useJo
 					  AND LOWER(en.name) LIKE ?
 				)
 			)`)
-		params = append(params, likePerson, likePerson)
+		params = append(params, likePerson, strings.TrimSpace(filter.Person), likePerson)
 	}
 
 	if filter.TimeFrom != nil && filter.TimeTo != nil {

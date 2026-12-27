@@ -25,17 +25,19 @@ var _ memruntime.SearchService = (*searchAdapter)(nil)
 // SearchMemory 对齐 KernelSearchRequest -> SearchMemoryRequest
 func (a *searchAdapter) SearchMemory(ctx context.Context, request memruntime.KernelSearchRequest) (map[string]any, error) {
 	return a.inner.SearchMemory(ctx, services.SearchMemoryRequest{
-		Query:         request.Query,
-		Mode:          request.Mode,
-		Limit:         request.Limit,
-		ChatID:        request.ChatID,
-		GroupID:       request.GroupID,
-		UserID:        request.UserID,
-		SharedChatIDs: request.SharedChatIDs,
-		PersonID:      request.PersonID,
-		RespectFilter: respectFilterBool(request.RespectFilter),
-		TimeStart:     request.TimeStart,
-		TimeEnd:       request.TimeEnd,
+		Query:           request.Query,
+		Mode:            request.Mode,
+		Limit:           request.Limit,
+		ChatID:          request.ChatID,
+		GroupID:         request.GroupID,
+		UserID:          request.UserID,
+		SharedChatIDs:   request.SharedChatIDs,
+		PersonID:        request.PersonID,
+		RespectFilter:   respectFilterBool(request.RespectFilter),
+		TimeStart:       request.TimeStart,
+		TimeEnd:         request.TimeEnd,
+		Purpose:         request.Purpose,
+		InstallationIDs: request.InstallationIDs,
 	})
 }
 
@@ -259,7 +261,10 @@ func toRetrievalRequest(request services.SearchExecutionRequest) retrieval.Searc
 		TopK: &topK, CandidateTopK: &candidateTopK,
 		TimeFrom: request.TimeFrom, TimeTo: request.TimeTo,
 		Person: request.Person, UseThreshold: &useThreshold, EnablePPR: &enablePPR,
-		Scope: toRetrievalScope(request.Scope),
+		Scope:           toRetrievalScope(request.Scope),
+		Purpose:         request.Purpose,
+		InstallationIDs: request.InstallationIDs,
+		PolicyKey:       request.PolicyKey,
 	}
 }
 

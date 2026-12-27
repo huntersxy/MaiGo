@@ -15,7 +15,6 @@ func mountConfigRoutes(cr chi.Router, d Deps) {
 	cr.Get("/bot/raw", d.handleConfigBotRawGet)
 	cr.Post("/bot/raw", d.handleConfigBotRawUpdate)
 	cr.Post("/bot/section/{section_name}", d.handleConfigBotSectionUpdate)
-	cr.Post("/model/section/{section_name}", d.handleConfigModelSectionUpdate)
 
 	cr.Get("/model/versions", d.handleConfigModelVersionsList)
 	cr.Post("/model/versions", d.handleConfigModelVersionCreate)
@@ -35,11 +34,6 @@ func mountConfigRoutes(cr chi.Router, d Deps) {
 	cr.Put("/prompts/{language}/{filename}", d.handleConfigPromptUpdate)
 	cr.Delete("/prompts/{language}/{filename}", d.handleConfigPromptReset)
 	cr.Get("/maisaka-prompt-preview", d.handleConfigMaisakaPromptPreview)
-
-	cr.Get("/adapter-config/path", d.handleConfigAdapterPathGet)
-	cr.Post("/adapter-config/path", d.handleConfigAdapterPathSave)
-	cr.Get("/adapter-config", d.handleConfigAdapterGet)
-	cr.Post("/adapter-config", d.handleConfigAdapterSave)
 
 	cr.Get("/upgrade-status", d.handleConfigUpgradeStatus)
 

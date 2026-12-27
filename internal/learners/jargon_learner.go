@@ -410,12 +410,11 @@ func buildJargonLearningUserMessages(items []SourceItem) ([]*schema.AgenticMessa
 	users := make([]*schema.AgenticMessage, 0, len(items)+1)
 	userTexts := make([]string, 0, len(items)+1)
 	for index, item := range items {
-		body := stripMessageOpenTag(item.Content)
 		name := strings.TrimSpace(item.Name)
 		if name == "" {
 			name = strings.TrimSpace(item.UserID)
 		}
-		content := fmt.Sprintf("<message id=\"%d\" user=\"%s\">\n%s", index+1, escapeLearningUserName(name), body)
+		content := fmt.Sprintf("<message id=\"%d\" user=\"%s\">\n%s", index+1, escapeLearningUserName(name), strings.TrimSpace(item.Content))
 		users = append(users, schema.UserAgenticMessage(content))
 		userTexts = append(userTexts, content)
 	}
@@ -436,17 +435,6 @@ var learningUserNameEscaper = strings.NewReplacer(
 // escapeLearningUserName 对齐 Python html.escape(quote=True)，避免昵称破坏 message 标签
 func escapeLearningUserName(name string) string {
 	return learningUserNameEscaper.Replace(name)
-}
-
-func stripMessageOpenTag(content string) string {
-	content = strings.TrimSpace(content)
-	if !strings.HasPrefix(content, "<message") {
-		return content
-	}
-	if end := strings.Index(content, ">"); end >= 0 {
-		return strings.TrimSpace(content[end+1:])
-	}
-	return content
 }
 
 func generateLearningResponse(ctx context.Context, sessionID string, router *llm.Router, systemPrompt string, users []*schema.AgenticMessage) (string, string, error) {

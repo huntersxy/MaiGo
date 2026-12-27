@@ -123,6 +123,7 @@ type ImageWritebackOptions struct {
 type ImageWritebackService struct {
 	opts ImageWritebackOptions
 
+	startMu          sync.Mutex
 	mu               sync.Mutex
 	journal          *imagememory.WritebackJournal
 	started          bool
@@ -130,6 +131,23 @@ type ImageWritebackService struct {
 	cancel           context.CancelFunc
 	workerDone       chan struct{}
 	compensationDone chan struct{}
+}
+
+// IsReady 报告图片写回服务是否已启动且任务库就绪
+func (s *ImageWritebackService) IsReady() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started && s.journal != nil && !s.stopping
+}
+
+func (s *ImageWritebackService) ensureStarted() error {
+	if s.IsReady() {
+		return nil
+	}
+	return s.Start()
 }
 
 // NewImageWritebackService 创建图片写回服务
@@ -140,11 +158,14 @@ func NewImageWritebackService(opts ImageWritebackOptions) *ImageWritebackService
 // Start 幂等启动任务轮询与描述补偿循环，对齐 Python start:765
 // 未启用时直接返回，不创建任务库
 func (s *ImageWritebackService) Start() error {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.started {
+		s.mu.Unlock()
 		return nil
 	}
+	s.mu.Unlock()
 	if !s.enabled() {
 		return nil
 	}
@@ -153,13 +174,24 @@ func (s *ImageWritebackService) Start() error {
 	if err != nil {
 		return fmt.Errorf("打开图片写回任务库失败: %w", err)
 	}
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		_ = journal.Close()
+		return nil
+	}
+	if s.stopping {
+		s.mu.Unlock()
+		_ = journal.Close()
+		return nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.journal = journal
 	s.cancel = cancel
-	s.stopping = false
 	s.started = true
 	s.workerDone = make(chan struct{})
 	s.compensationDone = make(chan struct{})
+	s.mu.Unlock()
 	go s.workerLoop(ctx)
 	go s.compensationLoop(ctx)
 	return nil
@@ -221,22 +253,24 @@ func (s *ImageWritebackService) EnqueueIncoming(ctx context.Context, sessionID s
 	if found, known := messageSourceHasImageComponents(source); known && !found {
 		return nil
 	}
-	s.mu.Lock()
-	journal := s.journal
-	started := s.started
-	s.mu.Unlock()
-	if journal == nil && !started {
-		if err := s.Start(); err != nil {
+	if !s.IsReady() {
+		if err := s.ensureStarted(); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		journal = s.journal
-		s.mu.Unlock()
 	}
+	journal := s.journalRef()
 	if journal == nil {
 		return errors.New("图片写回服务初始化未完成")
 	}
 	return journal.Enqueue(strings.TrimSpace(sessionID), strings.TrimSpace(messageID))
+}
+
+// BackfillMessage 立即回放单条消息的图片写入任务
+func (s *ImageWritebackService) BackfillMessage(ctx context.Context, sessionID, messageID string) error {
+	if !s.enabled() {
+		return nil
+	}
+	return s.processMessage(ctx, strings.TrimSpace(sessionID), strings.TrimSpace(messageID))
 }
 
 func (s *ImageWritebackService) enabled() bool {

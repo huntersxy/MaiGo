@@ -90,17 +90,19 @@ func (r *RuntimeKernel) SearchMemory(ctx context.Context, req memorix.HostKernel
 		return nil, errors.New("A_Memorix 运行时内核未初始化")
 	}
 	return r.kernel.SearchMemory(ctx, memruntime.KernelSearchRequest{
-		Query:         req.Query,
-		Limit:         req.Limit,
-		Mode:          req.Mode,
-		ChatID:        req.ChatID,
-		SharedChatIDs: append([]string(nil), req.SharedChatIDs...),
-		PersonID:      req.PersonID,
-		TimeStart:     req.TimeStart,
-		TimeEnd:       req.TimeEnd,
-		RespectFilter: hostadapterBoolPtr(req.RespectFilter),
-		UserID:        req.UserID,
-		GroupID:       req.GroupID,
+		Query:           req.Query,
+		Limit:           req.Limit,
+		Mode:            req.Mode,
+		ChatID:          req.ChatID,
+		SharedChatIDs:   append([]string(nil), req.SharedChatIDs...),
+		PersonID:        req.PersonID,
+		TimeStart:       req.TimeStart,
+		TimeEnd:         req.TimeEnd,
+		RespectFilter:   hostadapterBoolPtr(req.RespectFilter),
+		UserID:          req.UserID,
+		GroupID:         req.GroupID,
+		Purpose:         req.Purpose,
+		InstallationIDs: append([]string(nil), req.InstallationIDs...),
 	})
 }
 

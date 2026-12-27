@@ -6,6 +6,7 @@ package maibot
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,39 +32,168 @@ func SharedCatalogPath() string {
 	return strings.TrimSpace(os.Getenv(SharedModelsEnv))
 }
 
-// CatalogRevision 公共模型目录内容摘要；文件缺失时为空内容摘要
-func CatalogRevision(path string) string {
-	raw := []byte{}
-	if strings.TrimSpace(path) != "" {
-		if content, err := os.ReadFile(path); err == nil {
-			raw = content
-		}
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-// ReadSharedCatalogDoc 读取公共模型目录
-func ReadSharedCatalogDoc(path string) (map[string]any, error) {
-	doc := map[string]any{"api_providers": []any{}, "models": []any{}}
+// ReadCatalogBytes 读取公共模型目录原始字节；文件不存在或未配置时返回 nil
+func ReadCatalogBytes(path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" {
-		return doc, nil
+		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	content, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return doc, nil
+			return nil, nil
 		}
 		return nil, err
 	}
-	if err := toml.Unmarshal(raw, &doc); err != nil {
+	return content, nil
+}
+
+// CatalogRevisionBytes 计算目录字节内容的 SHA-256 摘要
+func CatalogRevisionBytes(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// CatalogRevision 公共模型目录内容摘要；文件缺失时为空内容摘要
+func CatalogRevision(path string) string {
+	raw, err := ReadCatalogBytes(path)
+	if err != nil {
+		raw = nil
+	}
+	return CatalogRevisionBytes(raw)
+}
+
+// TaskRevision 计算当前实例模型任务分工的 SHA-256 版本号
+func TaskRevision(local map[string]any) string {
+	tasks := local["model_task_config"]
+	if tasks == nil {
+		tasks = map[string]any{}
+	}
+	encoded, err := json.Marshal(tasks)
+	if err != nil {
+		encoded = []byte("{}")
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+// ModelReferenceChanges 计算模型删除与显式改名引起的引用变更
+func ModelReferenceChanges(previous, updated map[string]any, renames map[string]string) (map[string]*string, error) {
+	before := collectNamedSet(previous, "models")
+	after := collectNamedSet(updated, "models")
+	removed := make(map[string]struct{})
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			removed[name] = struct{}{}
+		}
+	}
+	added := make(map[string]struct{})
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			added[name] = struct{}{}
+		}
+	}
+	for oldName, newName := range renames {
+		if _, ok := removed[oldName]; !ok {
+			return nil, errors.New("模型改名前后的名称与目录变更不一致")
+		}
+		if _, ok := added[newName]; !ok {
+			return nil, errors.New("模型改名前后的名称与目录变更不一致")
+		}
+	}
+	changes := make(map[string]*string, len(removed))
+	for name := range removed {
+		if replacement, ok := renames[name]; ok {
+			val := replacement
+			changes[name] = &val
+		} else {
+			changes[name] = nil
+		}
+	}
+	return changes, nil
+}
+
+func collectNamedSet(doc map[string]any, section string) map[string]struct{} {
+	out := make(map[string]struct{})
+	if items, ok := doc[section].([]any); ok {
+		for _, raw := range items {
+			if item, ok := raw.(map[string]any); ok {
+				out[anyText(item["name"])] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// UpdateTaskReferences 按改名/删除映射就地更新任务模型列表，跳过联网服务任务
+func UpdateTaskReferences(data map[string]any, changes map[string]*string) {
+	if len(changes) == 0 {
+		return
+	}
+	var update func(node map[string]any)
+	update = func(node map[string]any) {
+		for key, value := range node {
+			if key == "model_list" {
+				if list, ok := value.([]any); ok {
+					out := make([]any, 0, len(list))
+					for _, raw := range list {
+						name := anyText(raw)
+						if replacement, exists := changes[name]; exists {
+							if replacement != nil {
+								out = append(out, *replacement)
+							}
+							continue
+						}
+						out = append(out, raw)
+					}
+					node[key] = out
+				}
+				continue
+			}
+			if child, ok := value.(map[string]any); ok {
+				update(child)
+			}
+		}
+	}
+	if tasks, ok := data["model_task_config"].(map[string]any); ok {
+		for taskName, raw := range tasks {
+			if taskName == "web_search" {
+				continue
+			}
+			if task, ok := raw.(map[string]any); ok {
+				update(task)
+			}
+		}
+	}
+}
+
+// ParseCatalog 解析公共模型目录快照字节；为空时返回空目录
+func ParseCatalog(content []byte) (map[string]any, error) {
+	doc := map[string]any{"api_providers": []any{}, "models": []any{}}
+	if content == nil {
+		return doc, nil
+	}
+	if err := toml.Unmarshal(content, &doc); err != nil {
 		return nil, err
 	}
 	inner, _ := doc["inner"].(map[string]any)
 	if version, _ := inner["version"].(string); version != CatalogVersion {
 		return nil, errors.New("共享模型目录版本不支持")
 	}
+	for _, section := range CatalogSections {
+		if _, ok := doc[section]; !ok || doc[section] == nil {
+			doc[section] = []any{}
+		}
+	}
 	return doc, nil
+}
+
+// ReadSharedCatalogDoc 读取公共模型目录
+func ReadSharedCatalogDoc(path string) (map[string]any, error) {
+	content, err := ReadCatalogBytes(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCatalog(content)
 }
 
 // MergeSharedCatalogDoc 用公共目录替换本地供应商、模型与联网服务
@@ -218,10 +348,7 @@ func MissingModelReferences(doc map[string]any) map[string]struct{} {
 				if key == "model_list" {
 					if names, ok := value.([]any); ok {
 						for _, raw := range names {
-							name := strings.TrimSpace(anyText(raw))
-							if name == "" {
-								continue
-							}
+							name := anyText(raw)
 							if _, exists := models[name]; !exists {
 								errorsFound[fmt.Sprintf("任务 %s 引用的模型 %s 不存在", path, name)] = struct{}{}
 							}

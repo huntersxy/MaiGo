@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.uber.org/zap"
 )
 
 // Service 按配置选择供应商；provider 非空时每次调用读取最新配置快照
@@ -96,27 +98,13 @@ func (s *Service) SearchWithOptions(ctx context.Context, query string, maxResult
 			return nil, err
 		}
 	}
-	query = strings.TrimSpace(query)
-	if query == "" || utf8.RuneCountInString(query) > 1000 {
-		return nil, NewError("query 必须是非空字符串且不超过 1000 个字符")
-	}
-	if maxResults < 1 || maxResults > 20 {
-		return nil, NewError("max_results 必须是 1 到 20 的整数")
-	}
 	queryLimit, maxLimit := adapterSearchLimits(cfg.SearchAdapter)
-	if queryLimit < 1000 && utf8.RuneCountInString(query) > queryLimit {
-		switch strings.ToLower(cfg.SearchAdapter) {
-		case "deepseek":
-			return nil, NewError("DeepSeek 搜索词不能超过 128 个字符，请缩短后重试")
-		case "firecrawl":
-			return nil, NewError("Firecrawl 的 query 不能超过 500 个字符")
-		}
+	query = strings.TrimSpace(query)
+	if query == "" || utf8.RuneCountInString(query) > queryLimit {
+		return nil, NewError(fmt.Sprintf("query 必须是非空字符串且不超过 %d 个字符", queryLimit))
 	}
-	if maxResults > maxLimit {
-		if strings.EqualFold(cfg.SearchAdapter, "anysearch") {
-			return nil, NewError("AnySearch 的 max_results 不能超过 10")
-		}
-		return nil, NewError("max_results 必须是 1 到 20 的整数")
+	if maxResults < 1 || maxResults > maxLimit {
+		return nil, NewError(fmt.Sprintf("max_results 必须是 1 到 %d 的整数", maxLimit))
 	}
 	provider, err := searchProvider(cfg)
 	if err != nil {
@@ -137,9 +125,22 @@ func (s *Service) SearchWithOptions(ctx context.Context, query string, maxResult
 		result, err = provider.Search(callCtx, query, maxResults)
 	}
 	if err != nil {
-		return nil, webTimeoutError(callCtx, cfg.Timeout, err)
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return nil, webTimeoutError(callCtx, cfg.Timeout, err)
+		}
+		if isProtocolError(err) {
+			zap.L().Warn("联网搜索适配器协议解析或参数错误",
+				zap.String("adapter", cfg.SearchAdapter),
+				zap.String("error", fmt.Sprintf("%T", err)),
+			)
+		}
+		return nil, err
 	}
 	if result == nil {
+		zap.L().Warn("联网搜索适配器协议解析或参数错误",
+			zap.String("adapter", cfg.SearchAdapter),
+			zap.String("error", "nil_result"),
+		)
 		return nil, NewError(fmt.Sprintf("%s 返回数据不符合接口协议", cfg.SearchAdapter))
 	}
 	if result.ContentKind == "" {
@@ -194,9 +195,22 @@ func (s *Service) FetchWithOptions(ctx context.Context, pageURL string, options 
 		page, err = provider.Fetch(callCtx, pageURL)
 	}
 	if err != nil {
-		return nil, webTimeoutError(callCtx, cfg.Timeout, err)
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return nil, webTimeoutError(callCtx, cfg.Timeout, err)
+		}
+		if isProtocolError(err) {
+			zap.L().Warn("联网抓取适配器协议解析或参数错误",
+				zap.String("adapter", cfg.FetchAdapter),
+				zap.String("error", fmt.Sprintf("%T", err)),
+			)
+		}
+		return nil, err
 	}
 	if page == nil {
+		zap.L().Warn("联网抓取适配器协议解析或参数错误",
+			zap.String("adapter", cfg.FetchAdapter),
+			zap.String("error", "nil_result"),
+		)
 		return nil, NewError(fmt.Sprintf("%s 返回数据不符合接口协议", cfg.FetchAdapter))
 	}
 	if page.ContentKind == "" {
@@ -217,6 +231,14 @@ func webTimeoutError(ctx context.Context, timeout time.Duration, err error) erro
 		return NewError(fmt.Sprintf("联网服务调用超过 %s 秒", seconds))
 	}
 	return err
+}
+
+func isProtocolError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "不符合接口协议") || strings.Contains(msg, "参数格式错误")
 }
 
 func searchProvider(cfg RuntimeConfig) (SearchProvider, error) {

@@ -58,6 +58,16 @@ func (s *MessageTurnScheduler) AcceptWaitTimeout() bool {
 	return accepted
 }
 
+// DiscardPendingWindow 丢弃已消费批次的调度窗口，避免继续持有旧消息编号
+func (s *MessageTurnScheduler) DiscardPendingWindow() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastBatch = nil
+	s.mu.Unlock()
+}
+
 func (s *MessageTurnScheduler) EndLogicalTurn() {
 	s.mu.Lock()
 	s.group.endLogicalTurn()
@@ -179,28 +189,30 @@ func (s *MessageTurnScheduler) evaluateScene(pendingCount int, frequency float64
 	s.lastBatch = append(s.lastBatch[:0], batch...)
 	probability, accepted := sampleView(frequency)
 	s.mu.Unlock()
-	runtime.ConsumeMessageDebounce()
+	inWait := runtime.AgentState() == StateWait
+	if !inWait {
+		runtime.ConsumeMessageDebounce()
+	}
 	if accepted {
 		if paid, debt := s.group.applyDebtPayoff(s); paid {
 			s.armSilenceCheck()
 			return TurnGateResult{Decision: DecisionWait, Detail: fmt.Sprintf("本批查看抵扣 1 轮欠债 剩余=%d", debt)}
 		}
-	}
-	s.armSilenceCheck()
-	label := "等待更多消息"
-	decision := DecisionWait
-	if accepted {
-		if runtime.AgentState() == StateWait {
+		if inWait {
+			runtime.ConsumeMessageDebounce()
 			s.mu.Lock()
 			s.acceptedWaitStartedAt = cloneTimestamp(runtime.PendingWaitStartedAt())
 			s.mu.Unlock()
 		}
-		label = "进入Planner"
-		decision = DecisionTrigger
+		return TurnGateResult{
+			Decision: DecisionTrigger,
+			Detail:   fmt.Sprintf("概率查看 外部频率=%.3f 放行概率=%.3f 判定=进入Planner", frequency, probability),
+		}
 	}
+	s.armSilenceCheck()
 	return TurnGateResult{
-		Decision: decision,
-		Detail:   fmt.Sprintf("概率查看 外部频率=%.3f 放行概率=%.3f 判定=%s", frequency, probability, label),
+		Decision: DecisionWait,
+		Detail:   fmt.Sprintf("概率查看 外部频率=%.3f 放行概率=%.3f 判定=等待更多消息", frequency, probability),
 	}
 }
 

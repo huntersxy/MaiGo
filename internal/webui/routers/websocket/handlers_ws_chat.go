@@ -178,29 +178,27 @@ func (s *unifiedWSSession) sendChatMessage(requestID any, message map[string]any
 	}
 	files, err := normalizeChatFiles(data["files"])
 	if err != nil {
-		return s.sendResponse(requestID, true, map[string]any{
-			"accepted": false,
-			"session":  clientSessionID,
-			"error":    err.Error(),
-		}, nil)
+		return s.sendResponse(requestID, false, nil, map[string]any{
+			"code":    "message_rejected",
+			"message": err.Error(),
+		})
 	}
 	attachments.files = files
 	if len(attachments.files) > 0 {
 		stored, storeErr := s.storeChatFiles(attachments.files, state.virtual)
 		if storeErr != nil {
-			return s.sendResponse(requestID, true, map[string]any{
-				"accepted": false,
-				"session":  clientSessionID,
-				"error":    storeErr.Error(),
-			}, nil)
+			return s.sendResponse(requestID, false, nil, map[string]any{
+				"code":    "message_rejected",
+				"message": storeErr.Error(),
+			})
 		}
 		attachments.files = stored
 	}
 	if content == "" && attachments.empty() {
-		return s.sendResponse(requestID, true, map[string]any{
-			"accepted": false,
-			"session":  clientSessionID,
-		}, nil)
+		return s.sendResponse(requestID, false, nil, map[string]any{
+			"code":    "message_rejected",
+			"message": "消息内容和附件不能同时为空",
+		})
 	}
 	if err := s.sendResponse(requestID, true, map[string]any{
 		"accepted": true,

@@ -16,96 +16,185 @@ import (
 	maibotcfg "MaiGo/internal/config/maibot"
 )
 
+// ErrCatalogRevisionConflict 表示提交的版本已被另一个实例更新
+var ErrCatalogRevisionConflict = errors.New("公共模型配置已改变，请重新加载后保存")
+
 // SaveEffectiveConfig 模型定义与当前 Bot 设置按归属保存，删除引起的跨实例引用清理一并提交
 func SaveEffectiveConfig(catalogPath, localPath string, submitted map[string]any, revision string) (string, error) {
+	savedRevision, _, _, err := SaveEffectiveConfigWithWarnings(catalogPath, localPath, submitted, revision, "", nil)
+	return savedRevision, err
+}
+
+// SaveEffectiveConfigWithWarnings 在同一事务内保存变更的小节，迁移所有 Bot 的模型引用并返回告警
+func SaveEffectiveConfigWithWarnings(
+	catalogPath, localPath string,
+	submitted map[string]any,
+	expectedCatalog, expectedTasks string,
+	renames map[string]string,
+) (string, string, []string, error) {
 	hostDir := filepath.Dir(catalogPath)
 	modelLock, err := LockFilePath(filepath.Join(hostDir, "model-config.lock"))
 	if err != nil {
-		return "", ErrInstanceBusy
+		return "", "", nil, ErrInstanceBusy
 	}
 	defer modelLock.Release()
 	RecoverConfigTransaction(hostDir)
-	currentRevision := maibotcfg.CatalogRevision(catalogPath)
-	if strings.TrimSpace(revision) != "" && revision != currentRevision {
-		return "", errors.New("公共模型配置已改变，请重新加载后保存")
-	}
-	previous, err := readCatalogDocument(catalogPath)
+	content, err := maibotcfg.ReadCatalogBytes(catalogPath)
 	if err != nil {
-		return "", err
+		return "", "", nil, err
 	}
-	catalog := maibotcfg.ExtractCatalog(submitted)
-	previousProviders := sectionNames(previous, "api_providers")
-	nextProviders := sectionNames(catalog, "api_providers")
-	removedProviders := difference(previousProviders, nextProviders)
-	models := filterModelsByProvider(catalog["models"], removedProviders)
-	catalog["models"] = models
-	previousModels := sectionNames(previous, "models")
-	nextModels := sectionNames(catalog, "models")
-	removedModels := difference(previousModels, nextModels)
-	if err := maibotcfg.ValidateCatalogDoc(catalog); err != nil {
-		return "", err
+	currentRevision := maibotcfg.CatalogRevisionBytes(content)
+	if strings.TrimSpace(expectedCatalog) != "" && expectedCatalog != currentRevision {
+		return "", "", nil, ErrCatalogRevisionConflict
 	}
-	local, err := readTOMLMap(localPath)
+	previous, err := maibotcfg.ParseCatalog(content)
 	if err != nil {
-		return "", err
+		return "", "", nil, err
 	}
-	settings := maibotcfg.ExtractBotModelSettings(submitted)
-	for _, section := range maibotcfg.CatalogSections {
-		delete(local, section)
+	catalog := previous
+	if hasCatalogSection(submitted) {
+		mergedSubmitted := cloneAnyMap(previous)
+		for key, value := range submitted {
+			mergedSubmitted[key] = value
+		}
+		catalog = maibotcfg.ExtractCatalog(mergedSubmitted)
+		previousProviders := sectionNames(previous, "api_providers")
+		nextProviders := sectionNames(catalog, "api_providers")
+		removedProviders := difference(previousProviders, nextProviders)
+		catalog["models"] = filterModelsByProvider(catalog["models"], removedProviders)
+		if err := maibotcfg.ValidateCatalogDoc(catalog); err != nil {
+			return "", "", nil, err
+		}
 	}
-	if web, ok := local["web"].(map[string]any); ok {
-		delete(web, "services")
-	}
-	for key, value := range settings {
-		local[key] = value
-	}
-	files, err := prepareBotConfigs(hostDir, previous, catalog, localPath, local, removedModels)
+	changes, err := maibotcfg.ModelReferenceChanges(previous, catalog, renames)
 	if err != nil {
-		return "", err
+		return "", "", nil, err
+	}
+	files, savedTasks, warnings, err := prepareBotConfigsWithChanges(hostDir, previous, catalog, localPath, submitted, changes, expectedTasks)
+	if err != nil {
+		return "", "", nil, err
 	}
 	if !documentsEqual(catalog, previous) {
 		encoded, err := encodeTOMLDocument(catalog)
 		if err != nil {
-			return "", err
+			return "", "", nil, err
 		}
 		files[catalogPath] = encoded
+		currentRevision = maibotcfg.CatalogRevisionBytes([]byte(encoded))
 	}
-	if err := CommitConfigFiles(hostDir, files); err != nil {
-		return "", err
+	if len(files) > 0 {
+		if err := CommitConfigFiles(hostDir, files); err != nil {
+			return "", "", nil, err
+		}
 	}
-	return maibotcfg.CatalogRevision(catalogPath), nil
+	return currentRevision, savedTasks, warnings, nil
 }
 
-func prepareBotConfigs(hostDir string, previous, catalog map[string]any, selectedPath string, selected map[string]any, removedModels map[string]struct{}) (map[string]string, error) {
-	removeTaskReferences(selected, removedModels)
+func hasCatalogSection(submitted map[string]any) bool {
+	for _, section := range maibotcfg.CatalogSections {
+		if _, ok := submitted[section]; ok {
+			return true
+		}
+	}
+	_, ok := submitted["web"]
+	return ok
+}
+
+func prepareBotConfigsWithChanges(
+	hostDir string,
+	previous, catalog map[string]any,
+	selectedPath string,
+	submitted map[string]any,
+	changes map[string]*string,
+	expectedTasks string,
+) (map[string]string, string, []string, error) {
+	selectedOriginal, err := os.ReadFile(selectedPath)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	var previousSelected map[string]any
+	if err := toml.Unmarshal(selectedOriginal, &previousSelected); err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", selectedPath, err)
+	}
+	if strings.TrimSpace(expectedTasks) != "" && expectedTasks != maibotcfg.TaskRevision(previousSelected) {
+		return nil, "", nil, fmt.Errorf("%w: 当前 Bot 的模型分工已改变，请重新加载后保存", ErrCatalogRevisionConflict)
+	}
+	var selected map[string]any
+	if err := toml.Unmarshal(selectedOriginal, &selected); err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", selectedPath, err)
+	}
+	for _, section := range maibotcfg.CatalogSections {
+		delete(selected, section)
+	}
+	if web, ok := selected["web"].(map[string]any); ok {
+		delete(web, "services")
+	}
+	for key, value := range maibotcfg.ExtractBotModelSettings(submitted) {
+		if key == "model_task_config" {
+			if existingTasks, ok := selected[key].(map[string]any); ok {
+				if submittedTasks, ok := value.(map[string]any); ok {
+					for task, settings := range submittedTasks {
+						if existingTask, ok := existingTasks[task].(map[string]any); ok {
+							if submittedTask, ok := settings.(map[string]any); ok {
+								for sk, sv := range submittedTask {
+									existingTask[sk] = sv
+								}
+								continue
+							}
+						}
+						existingTasks[task] = settings
+					}
+					continue
+				}
+			}
+		}
+		selected[key] = value
+	}
+	maibotcfg.UpdateTaskReferences(selected, changes)
+	files := map[string]string{}
 	selectedEncoded, err := encodeTOMLDocument(selected)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
-	files := map[string]string{selectedPath: selectedEncoded}
+	if !documentsEqual(selected, previousSelected) {
+		files[selectedPath] = selectedEncoded
+	}
+	catalogChanged := !documentsEqual(catalog, previous)
 	registry := NewRegistry(filepath.Dir(hostDir))
 	bots, err := registry.ListBots()
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	for _, bot := range bots {
 		if bot.Initialization != "initialized" {
 			continue
 		}
 		localPath := filepath.Join(bot.Directory, "config", "model_config.toml")
-		original, err := os.ReadFile(localPath)
-		if err != nil {
-			return nil, err
-		}
-		var local map[string]any
-		if err := toml.Unmarshal(original, &local); err != nil {
-			return nil, fmt.Errorf("%s: %w", localPath, err)
-		}
 		isSelected := sameFilePath(localPath, selectedPath)
-		current := selected
-		if !isSelected {
-			current = local
-			removeTaskReferences(current, removedModels)
+		if !isSelected && !catalogChanged {
+			continue
+		}
+		if blocker := pendingImportError(bot); blocker != "" {
+			return nil, "", nil, errors.New(blocker)
+		}
+		var (
+			local   map[string]any
+			current map[string]any
+		)
+		if isSelected {
+			current, local = selected, previousSelected
+		} else {
+			original, err := os.ReadFile(localPath)
+			if err != nil {
+				return nil, "", nil, err
+			}
+			if err := toml.Unmarshal(original, &local); err != nil {
+				return nil, "", nil, fmt.Errorf("%s: %w", localPath, err)
+			}
+			if err := toml.Unmarshal(original, &current); err != nil {
+				return nil, "", nil, fmt.Errorf("%s: %w", localPath, err)
+			}
+			maibotcfg.UpdateTaskReferences(current, changes)
 		}
 		newErrors := differenceKeys(
 			maibotcfg.MissingModelReferences(maibotcfg.MergeCatalogWith(current, catalog)),
@@ -117,56 +206,25 @@ func prepareBotConfigs(hostDir string, previous, catalog map[string]any, selecte
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
-			return nil, fmt.Errorf("%s: %s", bot.Name, strings.Join(keys, "；"))
+			return nil, "", nil, fmt.Errorf("%s: %s", bot.Name, strings.Join(keys, "；"))
 		}
-		if isSelected {
-			continue
-		}
-		encoded, err := encodeTOMLDocument(current)
-		if err != nil {
-			return nil, err
-		}
-		if encoded != string(original) {
+		if !isSelected && !documentsEqual(current, local) {
+			encoded, err := encodeTOMLDocument(current)
+			if err != nil {
+				return nil, "", nil, err
+			}
 			files[localPath] = encoded
 		}
 	}
-	return files, nil
-}
-
-func removeTaskReferences(document map[string]any, removedModels map[string]struct{}) {
-	tasks, _ := document["model_task_config"].(map[string]any)
-	for taskName, rawTask := range tasks {
-		if taskName == "web_search" {
-			continue
-		}
-		task, ok := rawTask.(map[string]any)
-		if !ok {
-			continue
-		}
-		cleanModelList(task, removedModels)
-	}
-}
-
-func cleanModelList(node map[string]any, removedModels map[string]struct{}) {
-	for key, value := range node {
-		if key == "model_list" {
-			if list, ok := value.([]any); ok {
-				kept := make([]any, 0, len(list))
-				for _, raw := range list {
-					name := strings.TrimSpace(hostString(raw))
-					if _, removed := removedModels[name]; removed {
-						continue
-					}
-					kept = append(kept, raw)
-				}
-				node[key] = kept
-			}
-			continue
-		}
-		if child, ok := value.(map[string]any); ok {
-			cleanModelList(child, removedModels)
+	var warnings []string
+	mergedEncoded, err := encodeTOMLDocument(maibotcfg.MergeCatalogWith(selected, catalog))
+	if err == nil {
+		var parsed maibotcfg.ModelConfigFile
+		if err := toml.Unmarshal([]byte(mergedEncoded), &parsed); err == nil {
+			warnings = maibotcfg.ModelConfigWarnings(parsed)
 		}
 	}
+	return files, maibotcfg.TaskRevision(selected), warnings, nil
 }
 
 func readCatalogDocument(path string) (map[string]any, error) {

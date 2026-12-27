@@ -38,7 +38,7 @@ func serializeExpressionCandidates(items []extractedExpression) []any {
 }
 
 // deserializeExpressionCandidates 对齐 ExpressionLearner._deserialize_expressions
-func deserializeExpressionCandidates(raw any) []extractedExpression {
+func deserializeExpressionCandidates(raw any, originalStyles []string) []extractedExpression {
 	list, ok := raw.([]any)
 	if !ok {
 		return nil
@@ -50,7 +50,7 @@ func deserializeExpressionCandidates(raw any) []extractedExpression {
 			continue
 		}
 		situation := strings.TrimSpace(expressionHookText(item["situation"]))
-		style := NormalizeExpressionStyleForLearning(strings.TrimSpace(expressionHookText(item["style"])))
+		style := NormalizeExpressionStyleForLearning(expressionHookText(item["style"]), originalStyles...)
 		sourceID := strings.TrimSpace(expressionHookText(item["source_id"]))
 		if situation == "" || style == "" {
 			continue
@@ -73,7 +73,11 @@ func emitExpressionAfterExtract(ctx context.Context, sessionID string, messageCo
 		return nil, true
 	}
 	if raw, ok := result.Kwargs["expressions"]; ok && raw != nil {
-		return deserializeExpressionCandidates(raw), false
+		originalStyles := make([]string, 0, len(items))
+		for _, item := range items {
+			originalStyles = append(originalStyles, item.Style)
+		}
+		return deserializeExpressionCandidates(raw, originalStyles), false
 	}
 	return items, false
 }
@@ -90,7 +94,7 @@ func emitExpressionBeforeUpsert(ctx context.Context, sessionID, situation, style
 		return "", "", true
 	}
 	outSituation := strings.TrimSpace(expressionHookValueOr(result.Kwargs, "situation", situation))
-	outStyle := NormalizeExpressionStyleForLearning(strings.TrimSpace(expressionHookValueOr(result.Kwargs, "style", style)))
+	outStyle := NormalizeExpressionStyleForLearning(expressionHookValueOr(result.Kwargs, "style", style), style)
 	if outSituation == "" || outStyle == "" {
 		return "", "", true
 	}

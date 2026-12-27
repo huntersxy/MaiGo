@@ -277,6 +277,17 @@ func (d Deps) handleReasoningFile(w http.ResponseWriter, r *http.Request) {
 	content := string(bytes)
 	metadata := map[string]any{}
 	messageAvatars := map[string]reasoningPromptMessageAvatar{}
+	relatedRecords := []map[string]any{}
+	var relatedError any
+	includeRelated := false
+	if raw := strings.TrimSpace(r.URL.Query().Get("include_related")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeReasoningFailure(w, http.StatusUnprocessableEntity, "include_related 必须是布尔值")
+			return
+		}
+		includeRelated = parsed
+	}
 	relPath := reasoningRelativePosix(root, path)
 	if strings.ToLower(filepath.Ext(path)) == ".json" {
 		var payload map[string]any
@@ -292,6 +303,20 @@ func (d Deps) handleReasoningFile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		messageAvatars = d.loadPromptMessageAvatarMapFromPayload(relPath, payload)
+		if includeRelated {
+			parts := strings.Split(relPath, "/")
+			if len(parts) == 3 {
+				stem := strings.TrimSuffix(parts[2], filepath.Ext(parts[2]))
+				if isNumericReasoningStem(stem) {
+					records, err := collectRelatedReasoningRecords(root, parts[1], parts[0], stem, payload)
+					if err != nil {
+						relatedError = "加载关联步骤失败，" + err.Error()
+					} else {
+						relatedRecords = records
+					}
+				}
+			}
+		}
 	} else {
 		metadata = extractReasoningMetadataFromText(content)
 	}
@@ -304,6 +329,8 @@ func (d Deps) handleReasoningFile(w http.ResponseWriter, r *http.Request) {
 		"completion_tokens": nullableReasoningInt(metadata["completion_tokens"]),
 		"total_tokens":      nullableReasoningInt(metadata["total_tokens"]),
 		"message_avatars":   messageAvatars,
+		"related_records":   relatedRecords,
+		"related_error":     relatedError,
 	})
 }
 
@@ -478,55 +505,6 @@ func findReasoningToolCallStems(sessionDir string, sourceTimestamp int64, pendin
 	return found
 }
 
-func (d Deps) handleReasoningToolCallRecords(w http.ResponseWriter, r *http.Request) {
-	if !d.requireAuth(w, r) {
-		return
-	}
-	root, ok := d.reasoningPromptLogRoot()
-	if !ok {
-		writeInstanceDirMissing(w, "reasoning-process")
-		return
-	}
-	session := strings.TrimSpace(r.URL.Query().Get("session"))
-	if !isSafeReasoningName(session) {
-		writeReasoningFailure(w, http.StatusBadRequest, "会话名称不合法")
-		return
-	}
-	sourceStage, valid := resolveReasoningStageName(r.URL.Query().Get("source_stage"))
-	if !valid {
-		writeReasoningFailure(w, http.StatusBadRequest, "阶段名称不合法")
-		return
-	}
-	sourceStem := strings.TrimSpace(r.URL.Query().Get("source_stem"))
-	pending := map[string]bool{}
-	for _, callID := range r.URL.Query()["call_id"] {
-		if trimmed := strings.TrimSpace(callID); trimmed != "" {
-			pending[trimmed] = true
-		}
-	}
-	sourceTimestamp, err := strconv.ParseInt(sourceStem, 10, 64)
-	if len(pending) == 0 || err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"records": []any{}})
-		return
-	}
-	records := []map[string]any{}
-	for _, stage := range listReasoningStageNames(root) {
-		if stage == sourceStage || len(pending) == 0 {
-			continue
-		}
-		sessionDir := filepath.Join(root, stage, session)
-		if info, err := os.Stat(sessionDir); err != nil || !info.IsDir() {
-			continue
-		}
-		found := findReasoningToolCallStems(sessionDir, sourceTimestamp, pending)
-		for callID, stem := range found {
-			records = append(records, reasoningToolCallRecord(callID, stage, session, stem))
-			delete(pending, callID)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": records})
-}
-
 func reasoningPayloadOutputsToolCall(payload map[string]any, callID string) bool {
 	items, _ := payload["output_items"].([]any)
 	for _, rawItem := range items {
@@ -571,59 +549,4 @@ func findReasoningToolCallSourceStem(sessionDir string, toolTimestamp int64, cal
 		}
 	}
 	return ""
-}
-
-func (d Deps) handleReasoningToolCallSource(w http.ResponseWriter, r *http.Request) {
-	if !d.requireAuth(w, r) {
-		return
-	}
-	root, ok := d.reasoningPromptLogRoot()
-	if !ok {
-		writeInstanceDirMissing(w, "reasoning-process")
-		return
-	}
-	session := strings.TrimSpace(r.URL.Query().Get("session"))
-	if !isSafeReasoningName(session) {
-		writeReasoningFailure(w, http.StatusBadRequest, "会话名称不合法")
-		return
-	}
-	toolStage, valid := resolveReasoningStageName(r.URL.Query().Get("stage"))
-	if !valid {
-		writeReasoningFailure(w, http.StatusBadRequest, "阶段名称不合法")
-		return
-	}
-	stem := strings.TrimSpace(r.URL.Query().Get("stem"))
-	callID := strings.TrimSpace(r.URL.Query().Get("call_id"))
-	toolTimestamp, err := strconv.ParseInt(stem, 10, 64)
-	if callID == "" || err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"record": nil})
-		return
-	}
-	// 被动回复不产生工具调用输出，直接使用保存时记录的真实 Planner 来源
-	if payload, ok := loadReasoningJSONPayload(filepath.Join(root, toolStage, session, stem+".json")); ok {
-		if metadata, ok := payload["metadata"].(map[string]any); ok {
-			if sourceURI, ok := metadata["source_planner_uri"].(string); ok {
-				if sourceStep, found := parseReasoningSourceURI(root, session, sourceURI); found {
-					writeJSON(w, http.StatusOK, map[string]any{"record": reasoningToolCallRecord(callID, sourceStep.Stage, session, sourceStep.Stem)})
-					return
-				}
-			}
-		}
-	}
-	stageNames := listReasoningStageNames(root)
-	sort.SliceStable(stageNames, func(i, j int) bool { return stageNames[i] == "planner" && stageNames[j] != "planner" })
-	for _, stage := range stageNames {
-		if stage == toolStage {
-			continue
-		}
-		sessionDir := filepath.Join(root, stage, session)
-		if info, err := os.Stat(sessionDir); err != nil || !info.IsDir() {
-			continue
-		}
-		if sourceStem := findReasoningToolCallSourceStem(sessionDir, toolTimestamp, callID); sourceStem != "" {
-			writeJSON(w, http.StatusOK, map[string]any{"record": reasoningToolCallRecord(callID, stage, session, sourceStem)})
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"record": nil})
 }

@@ -211,10 +211,16 @@ type ContextProviderReplayFragment struct {
 	Scope         ContextProviderScope
 	PayloadJSON   []byte
 	PayloadSHA256 string
+	PrefixSHA256  string
 }
 
 // NewContextProviderReplayFragment 从普通 payload 创建不可变回放片段
 func NewContextProviderReplayFragment(scope ContextProviderScope, payload map[string]any) (ContextProviderReplayFragment, error) {
+	return NewContextProviderReplayFragmentWithPrefix(scope, payload, "")
+}
+
+// NewContextProviderReplayFragmentWithPrefix 从普通 payload 与可选前缀摘要创建不可变回放片段
+func NewContextProviderReplayFragmentWithPrefix(scope ContextProviderScope, payload map[string]any, prefixSHA256 string) (ContextProviderReplayFragment, error) {
 	encoded, err := canonicalContextJSON(payload)
 	if err != nil {
 		return ContextProviderReplayFragment{}, err
@@ -222,8 +228,16 @@ func NewContextProviderReplayFragment(scope ContextProviderScope, payload map[st
 	if err := scope.Validate(); err != nil {
 		return ContextProviderReplayFragment{}, err
 	}
+	if prefixSHA256 != "" && strings.TrimSpace(prefixSHA256) == "" {
+		return ContextProviderReplayFragment{}, fmt.Errorf("Provider replay prefix_sha256 不能为空白字符串")
+	}
 	sum := sha256.Sum256(encoded)
-	return ContextProviderReplayFragment{Scope: scope, PayloadJSON: encoded, PayloadSHA256: hex.EncodeToString(sum[:])}, nil
+	return ContextProviderReplayFragment{
+		Scope:         scope,
+		PayloadJSON:   encoded,
+		PayloadSHA256: hex.EncodeToString(sum[:]),
+		PrefixSHA256:  prefixSHA256,
+	}, nil
 }
 
 // Materialize 返回与内部 bytes 隔离的新 payload

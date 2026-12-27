@@ -72,15 +72,27 @@ func NewPlannerBridge(opts PlannerOptions) *PlannerBridge {
 
 // PlannerDecisions 对齐 PlannerDecisions：MCP 回执只确认决策提交
 type PlannerDecisions struct {
-	mu     sync.Mutex
-	specs  []ToolDefinition
-	calls  []PlannerToolCall
-	active bool
+	mu           sync.Mutex
+	specs        []ToolDefinition
+	calls        []PlannerToolCall
+	active       bool
+	activeAtomic atomic.Bool
+	activity     chan struct{}
 }
 
 // NewPlannerDecisions 根据工具定义构造决策提供者
 func NewPlannerDecisions(specs []ToolDefinition) *PlannerDecisions {
-	return &PlannerDecisions{specs: specs}
+	return &PlannerDecisions{specs: specs, activity: make(chan struct{}, 1)}
+}
+
+func (p *PlannerDecisions) signalActivity() {
+	if p == nil || p.activity == nil {
+		return
+	}
+	select {
+	case p.activity <- struct{}{}:
+	default:
+	}
 }
 
 // ProviderName 实现 ToolProvider
@@ -107,6 +119,7 @@ func (p *PlannerDecisions) Tools() []ToolDefinition {
 				}
 				call := PlannerToolCall{CallID: randomRecordID(), Name: tool.Name, Args: args}
 				p.calls = append(p.calls, call)
+				p.signalActivity()
 				return ToolResult{Text: fmt.Sprintf("Request %s accepted, NOT executed. End this turn and wait for the actual result.", call.CallID)}, nil
 			},
 		})
@@ -117,8 +130,13 @@ func (p *PlannerDecisions) Tools() []ToolDefinition {
 func (p *PlannerDecisions) setActive(active bool) {
 	p.mu.Lock()
 	p.active = active
+	p.activeAtomic.Store(active)
 	if active {
 		p.calls = nil
+		select {
+		case <-p.activity:
+		default:
+		}
 	}
 	p.mu.Unlock()
 }
@@ -215,25 +233,57 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 	var replaying atomic.Bool
 	var text, thoughts []string
 	var externalSession string
+	plans := map[string]string{}
 	bridge.SetUpdateHandler(func(_ context.Context, params map[string]any) {
 		if replaying.Load() || isReplayParams(params) {
+			return
+		}
+		if !decisions.activeAtomic.Load() {
 			return
 		}
 		if externalSession != "" && stringValue(params["sessionId"]) != externalSession {
 			return
 		}
 		update, _ := params["update"].(map[string]any)
-		if stringValue(update["sessionUpdate"]) != "agent_message_chunk" && stringValue(update["sessionUpdate"]) != "agent_thought_chunk" {
-			return
-		}
-		content, _ := update["content"].(map[string]any)
-		if stringValue(content["type"]) != "text" {
-			return
-		}
-		if stringValue(update["sessionUpdate"]) == "agent_message_chunk" {
-			text = append(text, stringValue(content["text"]))
-		} else {
-			thoughts = append(thoughts, stringValue(content["text"]))
+		kind := stringValue(update["sessionUpdate"])
+		switch kind {
+		case "agent_message_chunk", "agent_thought_chunk", "agent_message", "agent_thought":
+			content, _ := update["content"].(map[string]any)
+			value := extractBlockText(update["content"])
+			if value == "" && stringValue(content["type"]) != "image" {
+				return
+			}
+			if kind == "agent_message_chunk" {
+				text = append(text, value)
+			} else if kind == "agent_thought_chunk" {
+				thoughts = append(thoughts, value)
+			}
+			decisions.signalActivity()
+		case "plan", "plan_update":
+			plan := update
+			if kind == "plan_update" {
+				plan, _ = update["plan"].(map[string]any)
+			}
+			if plan == nil {
+				return
+			}
+			planID := stringValue(plan["planId"])
+			encoded := canonicalJSON(plan)
+			if plans[planID] == encoded {
+				return
+			}
+			plans[planID] = encoded
+			decisions.signalActivity()
+		case "plan_removed":
+			planID := stringValue(update["planId"])
+			if _, exists := plans[planID]; !exists {
+				return
+			}
+			delete(plans, planID)
+			decisions.signalActivity()
+		case "tool_call", "tool_call_update", "tool_call_content_chunk",
+			"terminal_output_chunk", "terminal_update", "compaction_update", "compaction_summary_chunk":
+			decisions.signalActivity()
 		}
 	})
 
@@ -273,8 +323,12 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 		}
 	}
 	sessionCaps, _ := capabilities["sessionCapabilities"].(map[string]any)
-	if _, ok := sessionCaps["close"]; ok {
+	_, closeRemote := sessionCaps["close"]
+	if closeRemote {
 		defer func() {
+			if !closeRemote {
+				return
+			}
 			timeout := cfg.ACPTimeoutSec
 			if timeout > 2 {
 				timeout = 2
@@ -298,6 +352,7 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 	}
 	decisions.setActive(true)
 	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
 	promptDone := make(chan promptResult, 1)
 	go func() {
 		raw, reqErr := bridge.Request(reqCtx, "session/prompt", map[string]any{
@@ -307,25 +362,77 @@ func (p *PlannerBridge) GeneratePlannerResponse(ctx context.Context, snapshot Pl
 		promptDone <- promptResult{result: raw, err: reqErr}
 	}()
 
+	var turnTimer *time.Timer
+	var turnCh <-chan time.Time
+	if cfg.TurnTimeoutSec > 0 {
+		turnTimer = time.NewTimer(time.Duration(cfg.TurnTimeoutSec * float64(time.Second)))
+		defer turnTimer.Stop()
+		turnCh = turnTimer.C
+	}
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	idleDur := time.Duration(0)
+	if cfg.IdleTimeoutSec > 0 {
+		idleDur = time.Duration(cfg.IdleTimeoutSec * float64(time.Second))
+		idleTimer = time.NewTimer(idleDur)
+		defer idleTimer.Stop()
+		idleCh = idleTimer.C
+	}
+
 	var raw any
-	select {
-	case rep := <-promptDone:
-		cancelReq()
-		raw, err = rep.result, rep.err
-	case <-ctx.Done():
+	var abortErr error
+promptLoop:
+	for {
+		select {
+		case rep := <-promptDone:
+			cancelReq()
+			raw, err = rep.result, rep.err
+			break promptLoop
+		case <-decisions.activity:
+			if idleTimer != nil {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(idleDur)
+			}
+		case <-idleCh:
+			abortErr = fmt.Errorf("外接 Planner 连续无进展超过 %gs", cfg.IdleTimeoutSec)
+			break promptLoop
+		case <-turnCh:
+			abortErr = fmt.Errorf("外接 Planner 单轮执行超过 %gs", cfg.TurnTimeoutSec)
+			break promptLoop
+		case <-ctx.Done():
+			abortErr = ctx.Err()
+			break promptLoop
+		}
+	}
+
+	decisions.setActive(false)
+	if abortErr != nil {
+		cancelTimeout := cfg.ACPTimeoutSec
+		if cancelTimeout <= 0 || cancelTimeout > 2 {
+			cancelTimeout = 2
+		}
 		_ = bridge.Notify(context.Background(), "session/cancel", map[string]any{"sessionId": externalSession})
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(time.Duration(cancelTimeout * float64(time.Second)))
+		acked := false
 		select {
 		case <-promptDone:
+			acked = true
 		case <-timer.C:
 		}
 		timer.Stop()
+		if !acked {
+			// 取消未获确认时跳过 session/close，由连接关闭清理传输
+			closeRemote = false
+		}
 		cancelReq()
-		decisions.setActive(false)
 		_ = p.saveState(chatID, state)
-		return nil, ctx.Err()
+		return nil, abortErr
 	}
-	decisions.setActive(false)
 	if err != nil {
 		return nil, err
 	}

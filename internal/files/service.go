@@ -6,10 +6,32 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
+
+const (
+	accessRefreshIntervalSeconds = 300.0
+	parseRefreshIntervalSeconds  = 60.0
+	textCacheMaxEntries          = 16
+	textCacheMaxChars            = 8 * 1024 * 1024
+)
+
+type textCacheKey struct {
+	fileRef  string
+	sha256   string
+	encoding string
+}
+
+type textCacheEntry struct {
+	key       textCacheKey
+	size      int64
+	mtimeNano int64
+	text      string
+	charLen   int
+}
 
 // Service 签发限时下载凭证并协调 Store
 type Service struct {
@@ -21,6 +43,11 @@ type Service struct {
 
 	readMu  sync.Mutex
 	readers int
+
+	textCacheMu    sync.Mutex
+	textCacheOrder []textCacheKey
+	textCacheMap   map[textCacheKey]textCacheEntry
+	textCacheChars int
 
 	senderMu     sync.RWMutex
 	pluginSender PluginSender
@@ -45,9 +72,108 @@ type TicketClaims struct {
 // NewService 创建文件服务
 func NewService(store *Store, cfg Config) *Service {
 	return &Service{
-		store:   store,
-		cfg:     cfg,
-		tickets: make(map[string]TicketClaims),
+		store:        store,
+		cfg:          cfg,
+		tickets:      make(map[string]TicketClaims),
+		textCacheMap: make(map[textCacheKey]textCacheEntry),
+	}
+}
+
+func (s *Service) evictCachedText(key textCacheKey) {
+	s.textCacheMu.Lock()
+	defer s.textCacheMu.Unlock()
+	s.evictCachedTextLocked(key)
+}
+
+func (s *Service) evictCachedTextLocked(key textCacheKey) {
+	entry, ok := s.textCacheMap[key]
+	if !ok {
+		return
+	}
+	delete(s.textCacheMap, key)
+	s.textCacheChars -= entry.charLen
+	if s.textCacheChars < 0 {
+		s.textCacheChars = 0
+	}
+	for i, k := range s.textCacheOrder {
+		if k == key {
+			s.textCacheOrder = append(s.textCacheOrder[:i], s.textCacheOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+func (s *Service) moveCachedTextToEndLocked(key textCacheKey) {
+	for i, k := range s.textCacheOrder {
+		if k == key {
+			s.textCacheOrder = append(s.textCacheOrder[:i], s.textCacheOrder[i+1:]...)
+			s.textCacheOrder = append(s.textCacheOrder, key)
+			return
+		}
+	}
+	s.textCacheOrder = append(s.textCacheOrder, key)
+}
+
+func (s *Service) getCachedText(key textCacheKey, asset Asset) (string, bool) {
+	s.textCacheMu.Lock()
+	entry, ok := s.textCacheMap[key]
+	if !ok {
+		s.textCacheMu.Unlock()
+		return "", false
+	}
+	s.moveCachedTextToEndLocked(key)
+	s.textCacheMu.Unlock()
+
+	path, err := s.store.blobPath(asset.FileRef)
+	if err != nil {
+		s.evictCachedText(key)
+		return "", false
+	}
+	stat, err := os.Stat(path)
+	if err != nil || stat.Size() != asset.Size || stat.Size() != entry.size || stat.ModTime().UnixNano() != entry.mtimeNano {
+		s.evictCachedText(key)
+		return "", false
+	}
+	return entry.text, true
+}
+
+func (s *Service) putCachedText(key textCacheKey, asset Asset, text string, charLen int) {
+	if charLen > textCacheMaxChars {
+		return
+	}
+	path, err := s.store.blobPath(asset.FileRef)
+	if err != nil {
+		return
+	}
+	stat, err := os.Stat(path)
+	if err != nil || stat.Size() != asset.Size {
+		return
+	}
+	s.textCacheMu.Lock()
+	defer s.textCacheMu.Unlock()
+	if s.textCacheMap == nil {
+		s.textCacheMap = make(map[textCacheKey]textCacheEntry)
+	}
+	s.evictCachedTextLocked(key)
+	s.textCacheMap[key] = textCacheEntry{
+		key:       key,
+		size:      stat.Size(),
+		mtimeNano: stat.ModTime().UnixNano(),
+		text:      text,
+		charLen:   charLen,
+	}
+	s.textCacheOrder = append(s.textCacheOrder, key)
+	s.textCacheChars += charLen
+	for len(s.textCacheOrder) > textCacheMaxEntries || s.textCacheChars > textCacheMaxChars {
+		oldest := s.textCacheOrder[0]
+		s.textCacheOrder = s.textCacheOrder[1:]
+		if removed, ok := s.textCacheMap[oldest]; ok {
+			delete(s.textCacheMap, oldest)
+			s.textCacheChars -= removed.charLen
+			if s.textCacheChars < 0 {
+				s.textCacheChars = 0
+			}
+		}
 	}
 }
 

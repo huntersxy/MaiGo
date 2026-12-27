@@ -28,7 +28,6 @@ import (
 
 const (
 	defaultCompressedImageTargetSize = 1 << 20
-	minCompressedImageTargetSize     = 512 << 10
 	dataURIRetryMarginBytes          = 128 << 10
 )
 
@@ -50,7 +49,8 @@ func compressContextImages(items []ContextItem, targetSize int) ([]ContextItem, 
 				continue
 			}
 			data := compressBase64Image(part.ImageBase64, targetSize)
-			if data == part.ImageBase64 {
+			// 重新编码可能让图片变大，只有确实缩小的图片才能用于请求体重试
+			if len(data) >= len(part.ImageBase64) {
 				continue
 			}
 			if parts == nil {
@@ -223,9 +223,10 @@ func extractDataURILimitBytes(statusErr *HTTPStatusError) (int, bool) {
 }
 
 func buildDataURIRetryTargetSize(limitBytes int) int {
-	target := limitBytes - dataURIRetryMarginBytes
-	if target < minCompressedImageTargetSize {
-		target = minCompressedImageTargetSize
+	margin := min(dataURIRetryMarginBytes, limitBytes/4)
+	target := limitBytes - margin
+	if target < 1 {
+		target = 1
 	}
 	return target
 }

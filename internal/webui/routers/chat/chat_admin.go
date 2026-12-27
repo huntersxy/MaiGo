@@ -281,8 +281,6 @@ func (row chatSessionListRow) response() map[string]any {
 		"jargon_count":      row.JargonCount,
 		"created_at":        row.CreatedAt,
 		"last_active_at":    row.LastActiveAt,
-		"latest_message":    "",
-		"latest_message_at": row.LatestMessageAt,
 	}
 }
 

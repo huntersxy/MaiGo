@@ -29,6 +29,10 @@ type (
 	// RetryAction 重试决策
 	RetryAction = contract.RetryAction
 
+	// LLMRequestError 模型请求错误通用接口
+	LLMRequestError = contract.LLMRequestError
+	// RequestError 不可重试的请求级错误
+	RequestError = contract.RequestError
 	// HTTPStatusError Provider 返回非 2xx
 	HTTPStatusError = contract.HTTPStatusError
 	// EmptyResponseError 响应体为空
@@ -77,6 +81,9 @@ var buildProviderEndpointFingerprint = payloadcontent.BuildProviderEndpointFinge
 
 // newContextProviderReplayFragment 从 payload 创建不可变回放片段
 var newContextProviderReplayFragment = payloadcontent.NewContextProviderReplayFragment
+
+// newContextProviderReplayFragmentWithPrefix 从 payload 与可选前缀摘要创建不可变回放片段
+var newContextProviderReplayFragmentWithPrefix = payloadcontent.NewContextProviderReplayFragmentWithPrefix
 
 const (
 	// ContextItemSchemaVersion 上下文项 schema 版本

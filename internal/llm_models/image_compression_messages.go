@@ -78,7 +78,7 @@ func compressAgenticImageBase64(encoded string, targetSize int) (string, string,
 		return "", "", false
 	}
 	compressed := compressBase64Image(encoded, targetSize)
-	if compressed == encoded {
+	if len(compressed) >= len(encoded) {
 		return "", "", false
 	}
 	format, err := chatImageFormatFromBase64(compressed)

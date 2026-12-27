@@ -124,6 +124,7 @@ type RouteKey struct {
 	Platform  string
 	AccountID string // 空表示未指定
 	Scope     string
+	Rejected  bool
 }
 
 // Normalize 规范化路由键字段
@@ -136,11 +137,15 @@ func (k RouteKey) Normalize() (RouteKey, error) {
 		Platform:  platform,
 		AccountID: strings.TrimSpace(k.AccountID),
 		Scope:     strings.TrimSpace(k.Scope),
+		Rejected:  k.Rejected,
 	}, nil
 }
 
 // ResolutionOrder 从最具体到最宽泛的回退匹配顺序
 func (k RouteKey) ResolutionOrder() []RouteKey {
+	if k.Rejected {
+		return nil
+	}
 	keys := []RouteKey{k}
 	hasAccount := k.AccountID != ""
 	hasScope := k.Scope != ""

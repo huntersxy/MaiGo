@@ -3,6 +3,7 @@ package chat
 import (
 	"MaiGo/internal/webui/httputil"
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -48,42 +49,95 @@ func (d Deps) chatHistoryQuery(w http.ResponseWriter, r *http.Request) (limit in
 	return limit, strings.TrimSpace(r.URL.Query().Get("group_id")), true
 }
 
-// chatHistoryQueryTarget 返回历史查询使用的平台、目标与聊天类型
-// 对齐 Python service.py:210-216：有 group_id 走 webui 群聊，否则走 internal 主人私聊
-//
-// chat_sessions.user_id 存的是 Python 的 INTERNAL_CHAT_USER_ID="owner"，
-// 数值身份只出现在 mai_messages 的 BIGINT 列。
-func chatHistoryQueryTarget(groupID string) (platform, targetID, chatType string) {
-	if groupID != "" {
-		return internalchat.WebUIPlatform, groupID, "group"
+// errAmbiguousVirtualGroup 表示同一虚拟群 ID 匹配到多个平台
+var errAmbiguousVirtualGroup = errors.New("存在多个同名的虚拟群聊，请指定 platform 参数")
+
+// chatHistoryTarget 校验并解析 /api/chat/history 的 group_id 与 platform 参数
+func chatHistoryTarget(r *http.Request) (platform, targetID, chatType string, status int, detail string) {
+	q := r.URL.Query()
+	rawGroups, hasGroup := q["group_id"]
+	rawPlatforms, hasPlatform := q["platform"]
+	if !hasGroup && !hasPlatform {
+		return internalchat.Platform, internalchat.OwnerUserID, "private", 0, ""
 	}
-	return internalchat.Platform, internalchat.OwnerUserID, "private"
+	groupID := ""
+	if hasGroup && len(rawGroups) > 0 {
+		groupID = strings.TrimSpace(rawGroups[len(rawGroups)-1])
+	}
+	if groupID == "" {
+		return "", "", "", http.StatusBadRequest, "虚拟群聊需要指定 group_id"
+	}
+	if hasPlatform {
+		rawPlatform := ""
+		if len(rawPlatforms) > 0 {
+			rawPlatform = strings.TrimSpace(rawPlatforms[len(rawPlatforms)-1])
+		}
+		if rawPlatform == "" {
+			return "", "", "", http.StatusBadRequest, "platform 不能为空"
+		}
+		platform = rawPlatform
+	}
+	if !strings.HasPrefix(groupID, "webui_virtual_") {
+		if platform != "" && platform != internalchat.WebUIPlatform {
+			return "", "", "", http.StatusBadRequest, "本地聊天历史接口不能操作平台真实群聊"
+		}
+		platform = internalchat.WebUIPlatform
+	}
+	return platform, groupID, "group", 0, ""
+}
+
+// resolveHistorySessionIDs 解析历史接口目标会话，虚拟群跨多平台时返回 errAmbiguousVirtualGroup
+func resolveHistorySessionIDs(ctx context.Context, db *gorm.DB, platform, targetID, chatType string) ([]string, error) {
+	if db == nil {
+		return nil, nil
+	}
+	manager := chatsession.NewManager(db)
+	if platform != "" {
+		return manager.ResolveSessionIDsByTarget(ctx, platform, targetID, chatType)
+	}
+	var sessions []chatsession.Record
+	if err := db.WithContext(ctx).Where("group_id = ?", targetID).Find(&sessions).Error; err != nil {
+		return nil, err
+	}
+	platforms := make(map[string]struct{})
+	ids := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		if p := strings.TrimSpace(s.Platform); p != "" {
+			platforms[p] = struct{}{}
+		}
+		if s.SessionID != "" {
+			ids = append(ids, s.SessionID)
+		}
+	}
+	if len(platforms) > 1 {
+		return nil, errAmbiguousVirtualGroup
+	}
+	return ids, nil
 }
 
 // loadChatHistory 从数据库读取历史消息，按 Python get_history 的形状输出
-// 对齐 src/webui/routers/chat/service.py:219-283
-// resolveChatSessionIDs 解析目标对应的会话
-func resolveChatSessionIDs(ctx context.Context, db *gorm.DB, platform, targetID, chatType string) ([]string, error) {
-	manager := chatsession.NewManager(db)
-	return manager.ResolveSessionIDsByTarget(ctx, platform, targetID, chatType)
-}
-
-func (d Deps) loadChatHistory(ctx context.Context, limit int, groupID string) []map[string]any {
+func (d Deps) loadChatHistory(ctx context.Context, limit int, platform, targetID, chatType string) ([]map[string]any, error) {
 	if d.Memory == nil {
-		return []map[string]any{}
+		return []map[string]any{}, nil
 	}
-	platform, targetID, chatType := chatHistoryQueryTarget(groupID)
-	sessionIDs, err := resolveChatSessionIDs(ctx, d.Memory.GetDB(), platform, targetID, chatType)
-	if err != nil || len(sessionIDs) == 0 {
+	sessionIDs, err := resolveHistorySessionIDs(ctx, d.Memory.GetDB(), platform, targetID, chatType)
+	if err != nil {
+		if errors.Is(err, errAmbiguousVirtualGroup) {
+			return nil, err
+		}
 		zap.L().Debug("获取聊天历史时未找到已存在的聊天流，返回空列表")
-		return []map[string]any{}
+		return []map[string]any{}, nil
+	}
+	if len(sessionIDs) == 0 {
+		zap.L().Debug("获取聊天历史时未找到已存在的聊天流，返回空列表")
+		return []map[string]any{}, nil
 	}
 	logs := make([]memory.MessageLog, 0, limit*len(sessionIDs))
 	for _, sessionID := range sessionIDs {
 		items, listErr := d.Memory.ListRecentMessagesBySessionID(ctx, sessionID, limit, 0)
 		if listErr != nil {
 			zap.L().Error("从数据库加载聊天记录失败", zap.Error(listErr))
-			return []map[string]any{}
+			return []map[string]any{}, nil
 		}
 		logs = append(logs, items...)
 	}
@@ -116,7 +170,7 @@ func (d Deps) loadChatHistory(ctx context.Context, limit int, groupID string) []
 		}
 		result = append(result, item)
 	}
-	return result
+	return result, nil
 }
 
 // chatHistoryMessage 把 mai_messages 行转成 Python _message_to_dict 的形状

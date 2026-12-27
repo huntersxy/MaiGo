@@ -434,7 +434,8 @@ func projectChatReasoningReplay(extra map[string]any) *ContextProviderReplayFrag
 		EndpointFingerprint: strings.TrimSpace(replayStringValue(scopeMap["endpoint_fingerprint"])),
 		ModelIdentifier:     strings.TrimSpace(replayStringValue(scopeMap["model_identifier"])),
 	}
-	fragment, err := newContextProviderReplayFragment(scope, payloadMap)
+	prefixSHA256 := strings.TrimSpace(replayStringValue(raw["prefix_sha256"]))
+	fragment, err := newContextProviderReplayFragmentWithPrefix(scope, payloadMap, prefixSHA256)
 	if err != nil {
 		return nil
 	}

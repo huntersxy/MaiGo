@@ -123,8 +123,19 @@ func (s *VectorRecoveryService) V1ValidHashesForPool(ctx context.Context, pool s
 		s.LoggerWarn("V1 向量对账时 MetadataStore 尚未连接")
 		return nil
 	}
+	poolToken := strings.ToLower(strings.TrimSpace(pool))
+	if poolToken != "single" && poolToken != "paragraph" && poolToken != "graph" {
+		s.LoggerWarn("未知 V1 向量池类型: %s", pool)
+		return nil
+	}
 	hashesByType := map[string][]string{}
 	for _, item := range []struct{ itemType, table string }{{"paragraph", "paragraphs"}, {"entity", "entities"}, {"relation", "relations"}} {
+		if poolToken == "paragraph" && item.itemType != "paragraph" {
+			continue
+		}
+		if poolToken == "graph" && item.itemType == "paragraph" {
+			continue
+		}
 		filter := s.activeRowFilter(store, item.table)
 		rows, err := store.Query(fmt.Sprintf("SELECT hash FROM %s WHERE %s ORDER BY hash ASC", item.table, filter))
 		if err != nil {
@@ -139,7 +150,6 @@ func (s *VectorRecoveryService) V1ValidHashesForPool(ctx context.Context, pool s
 		}
 		hashesByType[item.itemType] = values
 	}
-	poolToken := strings.ToLower(strings.TrimSpace(pool))
 	switch poolToken {
 	case "paragraph":
 		return hashesByType["paragraph"]
@@ -151,7 +161,7 @@ func (s *VectorRecoveryService) V1ValidHashesForPool(ctx context.Context, pool s
 			}
 		}
 		return out
-	case "single":
+	default:
 		ownerCounts := map[string]int{}
 		for _, values := range hashesByType {
 			for _, hashValue := range values {
@@ -166,9 +176,6 @@ func (s *VectorRecoveryService) V1ValidHashesForPool(ctx context.Context, pool s
 		}
 		sort.Strings(out)
 		return out
-	default:
-		s.LoggerWarn("未知 V1 向量池类型: %s", pool)
-		return nil
 	}
 }
 

@@ -9,14 +9,13 @@ import (
 
 const (
 	dashboardCacheKey     = "webui_dashboard_statistics_cache"
-	dashboardCacheVersion = 7
+	dashboardCacheVersion = 8
 	dashboardCacheMaxAge  = 20 * time.Minute
 )
 
 type dashboardCacheSnapshot struct {
-	Version     int                       `json:"version"`
-	GeneratedAt float64                   `json:"generated_at"`
-	Entries     map[string]map[string]any `json:"entries"`
+	Version int                       `json:"version"`
+	Entries map[string]map[string]any `json:"entries"`
 }
 
 func loadDashboardStatisticsCache(instanceDir string, hours int, now time.Time) (DashboardData, bool) {
@@ -32,18 +31,23 @@ func loadDashboardStatisticsCache(instanceDir string, hours int, now time.Time) 
 	if err := sonic.Unmarshal(encoded, &snapshot); err != nil {
 		return DashboardData{}, false
 	}
-	if snapshot.Version != dashboardCacheVersion || snapshot.GeneratedAt <= 0 {
-		return DashboardData{}, false
-	}
-	generatedAt := time.Unix(int64(snapshot.GeneratedAt), 0)
-	if now.Sub(generatedAt) > dashboardCacheMaxAge {
+	if snapshot.Version != dashboardCacheVersion {
 		return DashboardData{}, false
 	}
 	entry, ok := snapshot.Entries[formatDashboardHours(hours)]
 	if !ok || entry == nil {
 		return DashboardData{}, false
 	}
-	expanded := expandDashboardCacheEntry(entry, hours, snapshot.GeneratedAt)
+	entryGeneratedAt := numberValue(entry["generated_at"])
+	if entryGeneratedAt <= 0 {
+		return DashboardData{}, false
+	}
+	generatedAt := time.Unix(int64(entryGeneratedAt), 0)
+	if now.Sub(generatedAt) > dashboardCacheMaxAge {
+		return DashboardData{}, false
+	}
+	expanded := expandDashboardCacheEntry(entry, hours, entryGeneratedAt)
+	delete(expanded, "generated_at")
 	body, err := sonic.Marshal(expanded)
 	if err != nil {
 		return DashboardData{}, false
@@ -55,23 +59,33 @@ func loadDashboardStatisticsCache(instanceDir string, hours int, now time.Time) 
 	return data, true
 }
 
-func updateDashboardStatisticsCacheEntry(instanceDir string, hours int, data DashboardData, now time.Time) error {
+func saveDashboardStatisticsCacheEntries(instanceDir string, updates map[int]DashboardData, now time.Time, merge bool) error {
 	entries := map[string]map[string]any{}
-	if raw, ok := loadStatisticsCacheFile(instanceDir, dashboardCacheFilename); ok {
-		encoded, err := sonic.Marshal(raw)
-		if err == nil {
-			var previous dashboardCacheSnapshot
-			if sonic.Unmarshal(encoded, &previous) == nil && previous.Entries != nil {
-				entries = previous.Entries
+	if merge {
+		if raw, ok := loadStatisticsCacheFile(instanceDir, dashboardCacheFilename); ok {
+			encoded, err := sonic.Marshal(raw)
+			if err == nil {
+				var previous dashboardCacheSnapshot
+				if sonic.Unmarshal(encoded, &previous) == nil && previous.Version == dashboardCacheVersion && previous.Entries != nil {
+					entries = previous.Entries
+				}
 			}
 		}
 	}
-	entries[formatDashboardHours(hours)] = compactDashboardCacheEntry(data)
+	generatedAt := float64(now.UnixNano()) / 1e9
+	for hours, data := range updates {
+		entry := compactDashboardCacheEntry(data)
+		entry["generated_at"] = generatedAt
+		entries[formatDashboardHours(hours)] = entry
+	}
 	return saveStatisticsCacheFile(instanceDir, dashboardCacheFilename, dashboardCacheSnapshot{
-		Version:     dashboardCacheVersion,
-		GeneratedAt: float64(now.UnixNano()) / 1e9,
-		Entries:     entries,
+		Version: dashboardCacheVersion,
+		Entries: entries,
 	})
+}
+
+func updateDashboardStatisticsCacheEntry(instanceDir string, hours int, data DashboardData, now time.Time) error {
+	return saveDashboardStatisticsCacheEntries(instanceDir, map[int]DashboardData{hours: data}, now, true)
 }
 
 // loadDashboardCacheRaw 读取独立缓存文件；首次读取时把旧 local_store 键迁出

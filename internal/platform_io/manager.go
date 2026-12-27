@@ -427,6 +427,9 @@ func (m *Manager) Adapters() []Adapter {
 }
 
 func (m *Manager) resolveSendAdaptersLocked(routeKey RouteKey) []Adapter {
+	if routeKey.Rejected {
+		return nil
+	}
 	var adapters []Adapter
 	seen := make(map[string]struct{})
 	for _, binding := range m.sendRouteTable.ResolveBindings(routeKey) {
@@ -442,6 +445,36 @@ func (m *Manager) resolveSendAdaptersLocked(routeKey RouteKey) []Adapter {
 	}
 	if len(adapters) > 0 {
 		return adapters
+	}
+	// 缺少 account_id 时，若平台下仅存在唯一发送路由，优先于 legacy fallback 使用
+	if routeKey.AccountID == "" {
+		platformBindings := m.sendRouteTable.ResolveBindings(RouteKey{Platform: routeKey.Platform, Scope: routeKey.Scope})
+		distinctRoutes := make(map[string]struct{})
+		for _, binding := range platformBindings {
+			if _, ok := m.legacySendDrivers[routeKey.Platform]; ok && binding.DriverKind == DriverKindLegacy {
+				continue
+			}
+			distinctRoutes[binding.RouteKey.tableKey()] = struct{}{}
+		}
+		if len(distinctRoutes) == 1 {
+			for _, binding := range platformBindings {
+				if binding.DriverKind == DriverKindLegacy {
+					continue
+				}
+				adapter := m.registry.Get(binding.DriverID)
+				if adapter == nil {
+					continue
+				}
+				if _, ok := seen[binding.DriverID]; ok {
+					continue
+				}
+				seen[binding.DriverID] = struct{}{}
+				adapters = append(adapters, adapter)
+			}
+			if len(adapters) > 0 {
+				return adapters
+			}
+		}
 	}
 	fallback := m.legacySendDrivers[routeKey.Platform]
 	if fallback != nil {
@@ -755,13 +788,11 @@ func (m *Manager) routeInbound(ctx context.Context, envelope InboundMessageEnvel
 	}
 
 	dedupeKey := buildInboundDedupeKey(envelope)
-	if dedupeKey != "" {
-		if !dedupe.MarkSeen(dedupeKey) {
-			return false, nil
-		}
+	if dedupeKey != "" && dedupe.HasSeen(dedupeKey) {
+		return false, nil
 	}
 
-	if !m.scheduleInboundDispatch(ctx, envelope, dispatcher) {
+	if !m.scheduleInboundDispatch(ctx, envelope, dispatcher, dedupeKey) {
 		return false, nil
 	}
 	return true, nil

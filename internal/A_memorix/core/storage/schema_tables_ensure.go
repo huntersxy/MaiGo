@@ -64,7 +64,56 @@ func addColumnIfMissing(conn *Conn, table string, column string, sqlText string,
 
 // ensurePersonIdentityTables 昵称历史独立于人物画像和记忆正文保存，身份仅按平台用户 ID 确定
 func ensurePersonIdentityTables(conn *Conn) error {
-	return execAll(conn, ddlPersonIdentities, ddlPersonIdentityAliases, ddlIdxPersonIdentityAlias)
+	if err := execAll(conn,
+		ddlPersonIdentities,
+		ddlPersonIdentityAliases,
+		ddlIdxPersonIdentityAlias,
+		ddlObservedPersonNames,
+		ddlPersonFactVerification,
+	); err != nil {
+		return err
+	}
+	verificationCols, err := tableColumnSet(conn, "person_fact_verification")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"retry_at", "was_verified"} {
+		if _, ok := verificationCols[name]; !ok {
+			if _, err := conn.Exec(fmt.Sprintf("ALTER TABLE person_fact_verification ADD COLUMN %s INTEGER NOT NULL DEFAULT 0", name)); err != nil {
+				return err
+			}
+		}
+	}
+	if err := execAll(conn,
+		ddlIdxRevokedByPerson,
+		ddlIdxAttributionRetry,
+		ddlPersonWritebackCandidates,
+	); err != nil {
+		return err
+	}
+	candidateCols, err := tableColumnSet(conn, "person_writeback_candidates")
+	if err != nil {
+		return err
+	}
+	if _, ok := candidateCols["attempts"]; !ok {
+		if _, err := conn.Exec("ALTER TABLE person_writeback_candidates ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return execAll(conn,
+		ddlIdxWritebackRetry,
+		ddlIdxWritebackPerson,
+		ddlObservedGroupCursor,
+		ddlIdxObservedGroupPending,
+		ddlIdxPersonVerificationWork,
+		ddlPersonVerificationCursor,
+		ddlIdxVerificationPerson,
+		ddlIdentityBindingConflicts,
+		ddlIdentityRepairLog,
+		ddlTrgAuditPersonVerification,
+		ddlObservedNamesBaseline,
+		ddlObservedNamesCursor,
+	)
 }
 
 // ensureEpisodeEmptyGroupTable 保存成功但未产生情景的分组指纹，不生成虚假的情景记忆
@@ -187,11 +236,24 @@ func ensureFuzzyModifyPlanTables(conn *Conn) error {
 
 // ensureKnowledgePackageTables 创建可分享知识包的安装登记和段落归属表
 func ensureKnowledgePackageTables(conn *Conn) error {
-	return execAll(conn,
+	if err := execAll(conn,
 		ddlKnowledgePackages,
 		ddlIdxKnowledgePackagesUpdated,
 		ddlIdxKnowledgePackagesPackage,
 		ddlKnowledgePackageParagraphs,
+	); err != nil {
+		return err
+	}
+	columns, err := tableColumnSet(conn, "knowledge_package_paragraphs")
+	if err != nil {
+		return err
+	}
+	if _, ok := columns["document_metadata_json"]; !ok {
+		if _, err := conn.Exec("ALTER TABLE knowledge_package_paragraphs ADD COLUMN document_metadata_json TEXT"); err != nil {
+			return err
+		}
+	}
+	return execAll(conn,
 		ddlIdxKnowledgePackageParagraphsHash,
 		ddlKnowledgePackageResources,
 		ddlIdxKnowledgePackageResourcesLookup,

@@ -43,7 +43,7 @@ func (m *imageCompressionRetryModel) Stream(ctx context.Context, input []*schema
 }
 
 // imageCompressionRetryInput 判断错误是否可按图片过大处理并返回压缩后的输入；
-// 已内置重试的 Chat Completions 客户端不再重复压缩
+// 已内置重试的 Chat Completions 客户端不再重复压缩，且压缩后未变小时直接放弃
 func imageCompressionRetryInput(err error, input []*schema.AgenticMessage, client model.AgenticModel) ([]*schema.AgenticMessage, bool) {
 	if err == nil || client == nil {
 		return nil, false

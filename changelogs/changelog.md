@@ -1,5 +1,15 @@
 # 更新日志
 
+# [1.5.0]
+
+## 记忆、模型与 WebUI
+
+- 记忆数据库升级至 schema 34，补齐知识包段落出处元数据与人物归属核验相关表结构、索引及触发器；支持 `query_memory(purpose=knowledge)` 知识包检索与出处返回。
+- 图存储支持配置正式快照保留数与临时快照回收小时数，启动或保存时回收过期临时快照，损坏快照自动隔离重建；向量回填改为先落盘再标记完成，并支持繁忙时延后领取。
+- 模型分时定价新增 `weekdays_only` 与 `price_excluded_dates`；Anthropic 回放 `thinking` 前校验上下文前缀哈希并脱敏保留上游 HTTP 错误详情；拒绝截断工具调用并结算全部尝试用量。
+- WebUI 升级至 Dashboard `1.10.12`，统计查询支持 720 小时窗口，补齐配置乐观锁 `revisions`/`_task_revision`、`POST /system/reload-config`、插件配置 `enabled` 与对象键替换、`GET /expression/list?group_id=`、聊天 `revision` 与严格校验等接口契约。
+- 数据库迁移升级至 `v64`（`images.file_missing_since`），表情清理按原件确认缺失时间计时并保留手动封禁状态；表达审核日志损坏时保留原文件并报告非法时间戳。
+
 # [1.4.11]
 
 ## 独立 Agent、回复与插件

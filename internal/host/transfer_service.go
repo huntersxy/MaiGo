@@ -66,14 +66,20 @@ type TransferService struct {
 	jobsMu sync.Mutex
 	jobs   map[string]*transferJob
 
-	runOperation func(operation func() error) error
+	runOperation func(importing bool, operation func() error) error
 }
 
 // NewTransferService 创建传输服务
 func NewTransferService(bot BotRecord, host string, transferDir string, runOperation func(func() error) error) *TransferService {
+	var wrapped func(bool, func() error) error
+	if runOperation != nil {
+		wrapped = func(_ bool, operation func() error) error {
+			return runOperation(operation)
+		}
+	}
 	service := &TransferService{
 		root: bot.Directory, transferDir: transferDir, version: version.String(), bot: bot, host: host,
-		jobs: map[string]*transferJob{}, runOperation: runOperation,
+		jobs: map[string]*transferJob{}, runOperation: wrapped,
 	}
 	_ = os.MkdirAll(transferDir, 0o777)
 	return service
@@ -88,15 +94,29 @@ func newJobID() string {
 }
 
 func (s *TransferService) jobResponse(job *transferJob) map[string]any {
+	return s.jobResponseWithOptions(job, false)
+}
+
+func (s *TransferService) jobResponseWithOptions(job *transferJob, forHistory bool) map[string]any {
 	job.mu.Lock()
 	defer job.mu.Unlock()
+	status := job.Status
+	message := job.Message
+	if status == "pending" || status == "running" {
+		if job.CancelRequested {
+			message = "正在取消导出"
+		}
+	} else if job.WorkerActive && !forHistory {
+		status = "running"
+		message = message + "，正在恢复 Bot"
+	}
 	var downloadURL any
-	if job.Kind == "export" && job.Status == "completed" && job.FilePath != "" {
+	if job.Kind == "export" && status == "completed" && job.FilePath != "" {
 		downloadURL = "/api/webui/data-transfer/export/" + job.JobID + "/download"
 	}
 	return map[string]any{
-		"job_id": job.JobID, "kind": job.Kind, "status": job.Status, "progress": job.Progress,
-		"message": job.Message, "total_files": job.TotalFiles, "processed_files": job.ProcessedFiles,
+		"job_id": job.JobID, "kind": job.Kind, "status": status, "progress": job.Progress,
+		"message": message, "total_files": job.TotalFiles, "processed_files": job.ProcessedFiles,
 		"total_bytes": job.TotalBytes, "processed_bytes": job.ProcessedBytes, "filename": nullableString(job.Filename),
 		"download_url": downloadURL, "manifest": job.Manifest, "error": nullableString(job.Error),
 		"completed_at": job.CompletedAt, "expires_at": job.ExpiresAt, "archive_bytes": job.ArchiveBytes,
@@ -137,36 +157,61 @@ func (s *TransferService) getJob(jobID, kind string) (*transferJob, error) {
 
 func (s *TransferService) execute(job *transferJob, operation func() error) {
 	go func() {
+		job.mu.Lock()
+		job.WorkerActive = true
+		job.mu.Unlock()
+		defer func() {
+			job.mu.Lock()
+			job.WorkerActive = false
+			job.mu.Unlock()
+		}()
 		var err error
 		if s.runOperation != nil {
-			err = s.runOperation(operation)
+			err = s.runOperation(job.Kind == "import", operation)
 		} else {
 			err = operation()
 		}
 		if err != nil {
+			saveHistory := false
 			job.mu.Lock()
-			if job.Status == "completed" {
-				job.Status = "failed"
-				job.Error = "数据传输已完成，但恢复 Bot 失败: " + err.Error()
-			} else if job.Status == "pending" || job.Status == "running" {
+			if job.Status == "completed" || job.Status == "cancelled" || job.Status == "failed" {
+				recovery := "恢复 Bot 失败：" + err.Error()
+				if job.Error != "" {
+					job.Error = job.Error + "；" + recovery
+				} else {
+					job.Error = recovery
+				}
+				if job.Status == "cancelled" {
+					job.Status = "failed"
+					job.Message = "导出已取消，恢复 Bot 失败"
+				} else if job.Status == "completed" && job.Kind == "export" {
+					saveHistory = true
+				}
+			} else {
 				job.Status = "failed"
 				job.Error = err.Error()
+				job.Message = "传输失败"
 			}
-			job.Message = "传输失败"
-			job.WorkerActive = false
 			job.mu.Unlock()
+			if saveHistory {
+				s.saveExportHistory(job)
+			}
 		}
 	}()
 }
 
 func (s *TransferService) saveExportHistory(job *transferJob) {
 	recordPath := filepath.Join(s.transferDir, job.JobID+".export.json")
-	payload := s.jobResponse(job)
+	tmpPath := recordPath + ".tmp"
+	payload := s.jobResponseWithOptions(job, true)
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = WritePrivate(recordPath, string(encoded))
+	if err := WritePrivate(tmpPath, string(encoded)); err != nil {
+		return
+	}
+	_ = os.Rename(tmpPath, recordPath)
 }
 
 func (s *TransferService) restoreExportHistory() {
@@ -195,6 +240,7 @@ func (s *TransferService) restoreExportHistory() {
 		}
 		job := &transferJob{JobID: jobID, Kind: "export", Status: "completed", Progress: 100}
 		job.Message = hostString(record["message"])
+		job.Error = hostString(record["error"])
 		job.Filename = hostString(record["filename"])
 		job.TotalFiles = int(numberFromAny(record["total_files"]))
 		job.ProcessedFiles = int(numberFromAny(record["processed_files"]))
@@ -299,6 +345,7 @@ func (s *TransferService) cleanupTransferTempFiles() int {
 }
 
 func (s *TransferService) export(request map[string]any) *transferJob {
+	s.cleanupTransferTempFiles()
 	job := s.newJob("export")
 	includePlugins, _ := request["include_plugins"].(bool)
 	includeLogs, _ := request["include_logs"].(bool)
@@ -366,7 +413,15 @@ func (s *TransferService) runExportJob(job *transferJob, includePlugins, include
 		if s.isCancelled(job) {
 			return
 		}
-		files = append(files, s.iterExportFiles(filepath.Join(s.root, part), part, job, excluded)...)
+		partFiles, err := s.iterExportFiles(filepath.Join(s.root, part), part, job, excluded)
+		if err != nil {
+			if s.isCancelled(job) {
+				return
+			}
+			s.failJob(job, err)
+			return
+		}
+		files = append(files, partFiles...)
 	}
 	totalBytes := int64(0)
 	for _, file := range files {
@@ -432,6 +487,14 @@ func (s *TransferService) runExportJob(job *transferJob, includePlugins, include
 	now := float64(time.Now().UnixNano()) / 1e9
 	expires := now + exportRetentionSeconds
 	job.mu.Lock()
+	if job.CancelRequested {
+		job.Status = "cancelled"
+		job.Progress = 0
+		job.Message = "导出已取消"
+		job.Error = ""
+		job.mu.Unlock()
+		return
+	}
 	job.ExpiresAt = &expires
 	job.Status = "completed"
 	job.Progress = 100
@@ -467,18 +530,40 @@ func (s *TransferService) isCancelled(job *transferJob) bool {
 	return true
 }
 
-func (s *TransferService) iterExportFiles(root, archiveRoot string, job *transferJob, excluded map[string]bool) []exportFile {
+func (s *TransferService) iterExportFiles(root, archiveRoot string, job *transferJob, excluded map[string]bool) ([]exportFile, error) {
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	files := make([]exportFile, 0)
 	if info.Mode().IsRegular() {
-		return append(files, exportFile{path: root, archiveName: archiveRoot + "/" + info.Name(), size: info.Size()})
+		return append(files, exportFile{path: root, archiveName: archiveRoot + "/" + info.Name(), size: info.Size()}), nil
 	}
 	rootResolved := resolvedPath(root)
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil || info == nil || !info.Mode().IsRegular() || isDirectoryLink(path) {
+	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if s.isCancelled(job) {
+			return errors.New("导出已取消")
+		}
+		relative, err := filepath.Rel(rootResolved, resolvedPath(path))
+		if err != nil {
+			return err
+		}
+		if relative == "." {
+			return nil
+		}
+		archiveName := archiveRoot + "/" + filepath.ToSlash(relative)
+		if archiveName == "data/.a_memorix_runtime_writer.lock" ||
+			archiveName == "data/a-memorix/.a_memorix_runtime_writer.lock" ||
+			archiveName == "data/prompt_imgs" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		resolved := resolvedPath(path)
@@ -487,23 +572,34 @@ func (s *TransferService) iterExportFiles(root, archiveRoot string, job *transfe
 		}
 		for excludedPath := range excluded {
 			if excludedPath == resolved || pathContains(excludedPath, resolved) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 		}
-		relative, err := filepath.Rel(rootResolved, resolved)
+		lstat, err := os.Lstat(path)
 		if err != nil {
+			return err
+		}
+		if lstat.Mode()&os.ModeSymlink != 0 || isDirectoryLink(path) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		archiveName := archiveRoot + "/" + filepath.ToSlash(relative)
-		if archiveName == "data/.a_memorix_runtime_writer.lock" ||
-			archiveName == "data/a-memorix/.a_memorix_runtime_writer.lock" ||
-			strings.HasPrefix(archiveName, "data/prompt_imgs/") {
+		if lstat.IsDir() {
 			return nil
 		}
-		files = append(files, exportFile{path: resolved, archiveName: archiveName, size: info.Size()})
+		if lstat.Mode().IsRegular() {
+			files = append(files, exportFile{path: resolved, archiveName: archiveName, size: lstat.Size()})
+		}
 		return nil
 	})
-	return files
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
 }
 
 func (s *TransferService) buildManifest(parts []string, files []exportFile) map[string]any {
@@ -682,7 +778,10 @@ func (s *TransferService) listExports(rw http.ResponseWriter) {
 	s.jobsMu.Lock()
 	jobs := make([]*transferJob, 0)
 	for _, job := range s.jobs {
-		if job.Kind == "export" && job.Status == "completed" {
+		job.mu.Lock()
+		include := job.Kind == "export" && job.Status == "completed" && !job.WorkerActive
+		job.mu.Unlock()
+		if include {
 			jobs = append(jobs, job)
 		}
 	}
@@ -761,12 +860,8 @@ func (s *TransferService) cancelExport(rw http.ResponseWriter, jobID string) {
 		return
 	}
 	job.mu.Lock()
-	if job.Status != "completed" && job.Status != "failed" && job.Status != "cancelled" {
+	if job.Status == "pending" || job.Status == "running" {
 		job.CancelRequested = true
-		job.Status = "cancelled"
-		job.Progress = 0
-		job.Message = "导出已取消"
-		job.Error = ""
 	}
 	job.mu.Unlock()
 	writeJSONResponse(rw, http.StatusOK, s.jobResponse(job))
@@ -797,6 +892,7 @@ func (s *TransferService) createImport(rw http.ResponseWriter, r *http.Request) 
 		writeJSONResponse(rw, http.StatusBadRequest, map[string]any{"detail": "请至少选择一个导入范围"})
 		return
 	}
+	s.cleanupTransferTempFiles()
 	job := s.newJob("import")
 	uploadPath := filepath.Join(s.transferDir, job.JobID+"-upload.zip")
 	output, err := os.OpenFile(uploadPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -816,7 +912,7 @@ func (s *TransferService) createImport(rw http.ResponseWriter, r *http.Request) 
 		return
 	}
 	job = s.importUploaded(uploadPath, parts)
-	writeJSONResponse(rw, http.StatusOK, map[string]any{"job_id": job.JobID, "status": job.Status})
+	writeJSONResponse(rw, http.StatusOK, s.jobResponse(job))
 }
 
 func formBool(r *http.Request, name string) bool {
@@ -852,6 +948,7 @@ func (s *TransferService) deleteJob(rw http.ResponseWriter, jobID string) {
 	s.jobsMu.Lock()
 	delete(s.jobs, jobID)
 	s.jobsMu.Unlock()
+	s.cleanupTransferTempFiles()
 	writeJSONResponse(rw, http.StatusOK, map[string]any{"success": true})
 }
 
@@ -873,9 +970,10 @@ func (h *hostDataTransfer) service(bot BotRecord) *TransferService {
 	service := h.services[bot.BotID]
 	if service == nil {
 		hostDir := h.webui.supervisor.workspace.HostDirectory()
-		service = NewTransferService(bot, hostDir, filepath.Join(hostDir, "transfers", bot.BotID), func(operation func() error) error {
-			return h.webui.maintenance.TransferData(bot.BotID, operation)
-		})
+		service = NewTransferService(bot, hostDir, filepath.Join(hostDir, "transfers", bot.BotID), nil)
+		service.runOperation = func(importing bool, operation func() error) error {
+			return h.webui.maintenance.TransferDataWithMode(bot.BotID, importing, operation)
+		}
 		h.services[bot.BotID] = service
 	}
 	return service

@@ -145,14 +145,15 @@ func (m *Manager) RegisterEmojiToDB(ctx context.Context, input EmojiRecordInput)
 			registerTime = &now
 		}
 		updates := map[string]any{
-			"full_path":      storedPath,
-			"description":    description,
-			"query_count":    queryCount,
-			"last_used_time": lastUsedTime,
-			"is_registered":  true,
-			"is_banned":      false,
-			"no_file_flag":   false,
-			"register_time":  registerTime,
+			"full_path":          storedPath,
+			"description":        description,
+			"query_count":        queryCount,
+			"last_used_time":     lastUsedTime,
+			"is_registered":      true,
+			"is_banned":          false,
+			"no_file_flag":       false,
+			"file_missing_since": nil,
+			"register_time":      registerTime,
 		}
 		if err := m.db.WithContext(ctx).Model(&EmojiRecord{}).Where("id = ?", record.ID).Updates(updates).Error; err != nil {
 			return EmojiRegisterFailed, err
@@ -223,8 +224,9 @@ func (m *Manager) MarkEmojiVLMProcessed(ctx context.Context, imageHash, fullPath
 		return m.db.WithContext(ctx).Create(created).Error
 	}
 	updates := map[string]any{
-		"vlm_processed": true,
-		"no_file_flag":  false,
+		"vlm_processed":      true,
+		"no_file_flag":       false,
+		"file_missing_since": nil,
 	}
 	if storedPath != "" {
 		updates["full_path"] = storedPath
@@ -255,17 +257,20 @@ func (m *Manager) DeleteEmojiRecord(ctx context.Context, id uint) error {
 	return requireAffected(emojiScope(m.db.WithContext(ctx)).Where("id = ?", id).Delete(&EmojiRecord{}))
 }
 
-// MarkEmojiNoFile 保留描述缓存，只标记文件已不存在，对齐 delete_emoji(keep_desc=True)
+// MarkEmojiNoFile 保留描述缓存，只标记文件已不存在并记录缺失时间，对齐 delete_emoji(keep_desc=True)
 func (m *Manager) MarkEmojiNoFile(ctx context.Context, id uint) error {
+	now := time.Now()
 	return requireAffected(m.db.WithContext(ctx).Model(&EmojiRecord{}).Where("id = ?", id).Updates(map[string]any{
-		"no_file_flag": true,
+		"no_file_flag":       true,
+		"file_missing_since": &now,
 	}))
 }
 
-// ClearEmojiNoFileFlag 文件重新出现时清除缺失标记，对齐缓存清理里的 restored_file_flags
+// ClearEmojiNoFileFlag 文件重新出现时清除缺失标记及缺失时间，对齐缓存清理里的 restored_file_flags
 func (m *Manager) ClearEmojiNoFileFlag(ctx context.Context, id uint) error {
 	return requireAffected(m.db.WithContext(ctx).Model(&EmojiRecord{}).Where("id = ?", id).Updates(map[string]any{
-		"no_file_flag": false,
+		"no_file_flag":       false,
+		"file_missing_since": nil,
 	}))
 }
 

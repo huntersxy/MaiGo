@@ -7,11 +7,15 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 )
 
-var modelPriceTimePattern = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
+var (
+	modelPriceTimePattern  = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
+	modelExcludedDateRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+)
 
 // ValidateModelConfig 对齐 MaiBot ModelConfig.model_post_init（ApplyUpgrades 之后调用）
 //
@@ -31,7 +35,8 @@ func ValidateModelConfig(file ModelConfigFile, log *zap.Logger) error {
 	}
 
 	modelNames := make(map[string]struct{}, len(file.Models))
-	for _, m := range file.Models {
+	for index := range file.Models {
+		m := &file.Models[index]
 		name := strings.TrimSpace(m.Name)
 		if _, dup := modelNames[name]; dup {
 			return fmt.Errorf("models 名称重复: %q", name)
@@ -43,11 +48,69 @@ func ValidateModelConfig(file ModelConfigFile, log *zap.Logger) error {
 		if m.ImageMinSide > 0 && m.ImageMaxSide > 0 && m.ImageMinSide > m.ImageMaxSide {
 			return fmt.Errorf("模型 %q 的图片最小边长不得超过最大边长", name)
 		}
-		if err := validateModelInfo(name, m); err != nil {
+		normalizedDates, err := normalizePriceExcludedDates(name, m.PriceExcludedDates)
+		if err != nil {
+			return err
+		}
+		m.PriceExcludedDates = normalizedDates
+		if err := validateModelInfo(name, *m); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ValidateModelReferences 检查模型对供应商、向量任务对模型的跨字段引用
+func ValidateModelReferences(file ModelConfigFile) error {
+	providers := make(map[string]struct{}, len(file.ApiProviders))
+	for _, p := range file.ApiProviders {
+		providers[p.Name] = struct{}{}
+	}
+	models := make(map[string]struct{}, len(file.Models))
+	for _, m := range file.Models {
+		models[m.Name] = struct{}{}
+	}
+	for _, m := range file.Models {
+		if m.ApiProvider != "" {
+			if _, ok := providers[m.ApiProvider]; !ok {
+				return fmt.Errorf("模型 %s 引用了未定义的 API 服务商 %s", m.Name, m.ApiProvider)
+			}
+		}
+	}
+	for _, entry := range []taskModelListEntry{
+		{task: "embedding", list: file.ModelTaskConfig.Embedding.ModelList},
+		{task: "image_embedding", list: file.ModelTaskConfig.ImageEmbedding.ModelList},
+	} {
+		for _, name := range entry.list {
+			if _, ok := models[name]; !ok {
+				return fmt.Errorf("%s 引用了未定义的模型 %s", entry.task, name)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizePriceExcludedDates(modelName string, rawDates []string) ([]string, error) {
+	if len(rawDates) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(rawDates))
+	out := make([]string, 0, len(rawDates))
+	for _, raw := range rawDates {
+		cleaned := strings.TrimSpace(raw)
+		if !modelExcludedDateRegex.MatchString(cleaned) {
+			return nil, fmt.Errorf("模型 %q 排除日期格式无效：%q，应为 YYYY-MM-DD 格式的有效日期", modelName, raw)
+		}
+		if _, err := time.Parse("2006-01-02", cleaned); err != nil {
+			return nil, fmt.Errorf("模型 %q 排除日期无效：%q，应为 YYYY-MM-DD 格式的有效日期", modelName, raw)
+		}
+		if _, exists := seen[cleaned]; !exists {
+			seen[cleaned] = struct{}{}
+			out = append(out, cleaned)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // ModelConfigWarnings 收集不完整但允许启动的模型配置问题

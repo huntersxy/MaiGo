@@ -116,7 +116,11 @@ func (r *Registry) StorePersonFactFromAnswer(ctx context.Context, in AnswerWrite
 			zap.Error(err))
 		return err
 	}
-	if !result.Success && !result.Disabled {
+	if strings.HasPrefix(result.Detail, "attribution_") {
+		zap.L().Debug("人物事实未通过来源核验",
+			zap.String("person_id", personID),
+			zap.String("detail", result.Detail))
+	} else if !result.Success && !result.Disabled {
 		zap.L().Warn("人物事实写回未成功",
 			zap.String("person_id", personID),
 			zap.String("detail", result.Detail))

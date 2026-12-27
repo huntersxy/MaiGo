@@ -16,6 +16,28 @@ type fkRepair struct {
 
 // runRuntimeAutoMigration 对 1.0 之后的已版本化库执行轻量自动迁移
 func (s *Store) runRuntimeAutoMigration(conn *Conn, currentVersion int) error {
+	if currentVersion == 31 || currentVersion == 32 || currentVersion == 33 {
+		return TransactionOn(conn, true, func(tx *Tx) error {
+			c := tx.Conn()
+			if err := ensurePersonIdentityTables(c); err != nil {
+				return err
+			}
+			if err := ensureKnowledgePackageTables(c); err != nil {
+				return err
+			}
+			now := nowTimestamp()
+			for v := currentVersion + 1; v <= SchemaVersion; v++ {
+				if _, err := c.Exec(
+					"INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+					v,
+					now,
+				); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
 	if _, err := s.repairHistoricalForeignKeyViolations(conn, currentVersion); err != nil {
 		return err
 	}

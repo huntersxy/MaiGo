@@ -213,15 +213,31 @@ func (m *FocusModeManager) ClearContext(ctx context.Context, sessionID string) e
 			if err := m.Detach(ctx, member, true); err != nil {
 				return err
 			}
-		} else if group.hasSession(sessionID) {
+		}
+		if group.Store() != nil {
+			excluded[group.Store().Path()] = struct{}{}
+		}
+	}
+	m.mu.Lock()
+	for scopeID, group := range m.groups {
+		if _, isMember := group.Members()[sessionID]; isMember {
+			continue
+		}
+		if group.hasSession(sessionID) {
 			if err := group.RemoveMember(ctx, sessionID, true); err != nil {
+				m.mu.Unlock()
 				return err
+			}
+			if len(group.Members()) == 0 {
+				group.Stop()
+				delete(m.groups, scopeID)
 			}
 		}
 		if group.Store() != nil {
 			excluded[group.Store().Path()] = struct{}{}
 		}
 	}
+	m.mu.Unlock()
 	root := DefaultCheckpointRoot
 	if len(groups) > 0 && groups[0].Store() != nil {
 		root = groups[0].checkpointRoot

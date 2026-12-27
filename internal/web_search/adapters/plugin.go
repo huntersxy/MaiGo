@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -109,7 +110,8 @@ func mapPluginWebError(operation string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := err.(*model_client.ParseError); ok {
+	var reqErr model_client.LLMRequestError
+	if errors.As(err, &reqErr) {
 		return NewError(fmt.Sprintf("联网插件调用 %s 失败，请查看插件日志", operation))
 	}
 	return err

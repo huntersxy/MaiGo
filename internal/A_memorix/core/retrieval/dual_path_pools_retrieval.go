@@ -401,6 +401,10 @@ func candidateValues(candidates map[string]*RetrievalResult, order []string) []*
 
 // retrieveDualVectorPools 对齐 _retrieve_dual_vector_pools：语义、稀疏、图三通道融合
 func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query string, topK int, temporal *TemporalQueryOptions, relationIntent map[string]any, enablePPR bool, scope *RetrievalScope) ([]RetrievalResult, error) {
+	return r.retrieveDualVectorPoolsWithPolicy(ctx, query, topK, temporal, relationIntent, enablePPR, scope, nil)
+}
+
+func (r *DualPathRetriever) retrieveDualVectorPoolsWithPolicy(ctx context.Context, query string, topK int, temporal *TemporalQueryOptions, relationIntent map[string]any, enablePPR bool, scope *RetrievalScope, policy *KnowledgeRetrievalPolicy) ([]RetrievalResult, error) {
 	if relationIntent == nil {
 		relationIntent = map[string]any{}
 	}
@@ -435,8 +439,9 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 		sparseRan       bool
 	)
 
-	unconditionalSparse := r.config.Sparse.Enabled && r.sparseIndex != nil &&
-		(r.config.Sparse.Mode == "hybrid" || r.config.Sparse.Mode == "fallback_only" || !embeddingOK)
+	unconditionalSparse := (policy != nil && policy.AlwaysUseSparse && r.sparseIndex != nil) ||
+		(r.config.Sparse.Enabled && r.sparseIndex != nil &&
+			(r.config.Sparse.Mode == "hybrid" || r.config.Sparse.Mode == "fallback_only" || !embeddingOK))
 
 	var wg sync.WaitGroup
 	if embeddingOK && queryEmbedding != nil {
@@ -483,7 +488,7 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sparseResults, sparseErr = r.searchParagraphsSparse(query, sparseCandidateK, temporal, scope)
+			sparseResults, sparseErr = r.searchParagraphsSparseWithPolicy(query, sparseCandidateK, temporal, scope, policy)
 		}()
 	}
 
@@ -592,10 +597,14 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 			scoreMaps["graph"][item.HashValue] = graphScore
 		}
 	}
+	fusionMethod := r.config.VectorPools.ScoreCalibrationMethod
+	if policy != nil && policy.FusionMethod != "" {
+		fusionMethod = policy.FusionMethod
+	}
 	finalScores, calibratedScoreMaps, err := FuseScoreMaps(
 		scoreMaps,
 		map[string]float64{"semantic": semanticWeight, "sparse": sparseWeight, "graph": graphWeight},
-		r.config.VectorPools.ScoreCalibrationMethod,
+		fusionMethod,
 		r.config.VectorPools.ScoreCalibrationRRFK,
 	)
 	if err != nil {
@@ -619,7 +628,7 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 		scoreMeta["calibrated_semantic"] = calibratedSemanticScore
 		scoreMeta["calibrated_sparse"] = calibratedSparseScore
 		scoreMeta["calibrated_graph"] = calibratedGraphScore
-		scoreMeta["score_calibration_method"] = r.config.VectorPools.ScoreCalibrationMethod
+		scoreMeta["score_calibration_method"] = fusionMethod
 		scoreMeta["semantic_weight"] = semanticWeight
 		scoreMeta["sparse_weight"] = sparseWeight
 		scoreMeta["graph_weight"] = graphWeight
@@ -648,6 +657,9 @@ func (r *DualPathRetriever) retrieveDualVectorPools(ctx context.Context, query s
 	}
 	if temporal != nil {
 		output = r.sortResultsWithTemporal(output, temporal)
+	}
+	if policy != nil {
+		return sliceTopK(output, topK), nil
 	}
 	output = r.applyPosteriorGraphGate(query, output, topK, temporal, relationIntent, scope)
 	return sliceTopK(output, topK), nil

@@ -250,10 +250,11 @@ func CandidatePaths(pluginsRoot, pluginID string) (target string, oldFormat stri
 	return target, oldFormat, nil
 }
 
-// FindInstalledPlugin 对齐 support.find_plugin_path_by_id：先精确匹配，再忽略大小写
+// FindInstalledPlugin 对齐 support.find_plugin_path_by_id：先精确匹配，再忽略大小写，拒绝重复插件 ID
 func FindInstalledPlugin(pluginsRoot, pluginID string) (string, error) {
 	normalized := strings.ToLower(pluginID)
-	casefoldMatch := ""
+	var exactMatches []string
+	var casefoldMatches []string
 	directories, err := iterPluginDirectories(pluginsRoot)
 	if err != nil {
 		return "", err
@@ -269,14 +270,20 @@ func FindInstalledPlugin(pluginsRoot, pluginID string) (string, error) {
 		}
 		manifestID := strings.TrimSpace(safeString(manifest["id"]))
 		if manifestID == pluginID {
-			return directory, nil
-		}
-		if casefoldMatch == "" && strings.ToLower(manifestID) == normalized {
-			casefoldMatch = directory
+			exactMatches = append(exactMatches, directory)
+		} else if strings.ToLower(manifestID) == normalized {
+			casefoldMatches = append(casefoldMatches, directory)
 		}
 	}
-	if casefoldMatch != "" {
-		return casefoldMatch, nil
+	if total := len(exactMatches) + len(casefoldMatches); total > 1 {
+		all := append(append([]string(nil), exactMatches...), casefoldMatches...)
+		return "", conflictError("检测到重复插件 ID %s，位于多个目录：%s", pluginID, strings.Join(all, ", "))
+	}
+	if len(exactMatches) == 1 {
+		return exactMatches[0], nil
+	}
+	if len(casefoldMatches) == 1 {
+		return casefoldMatches[0], nil
 	}
 	return "", nil
 }

@@ -115,6 +115,11 @@ func (c *geminiClient) Generate(ctx context.Context, input []*schema.AgenticMess
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, payload, false, err)
 	}
 	message, err := parsed.toAgenticMessage()
+	if recorder != nil && parsed.UsageMetadata != nil {
+		if tokenUsage := usageFromGemini(parsed.UsageMetadata); tokenUsage != nil {
+			recorder.SetReportedUsage(started, tokenUsage, nil)
+		}
+	}
 	if err != nil {
 		return nil, c.snapshotFailure(ctx, recorder, started, input, options, payload, false, err)
 	}
@@ -155,7 +160,7 @@ func (c *geminiClient) Stream(ctx context.Context, input []*schema.AgenticMessag
 	go func() {
 		defer cancel()
 		defer resp.Body.Close()
-		pumpGeminiStream(ctx, streamCtx, resp.Body, writer)
+		pumpGeminiStream(ctx, streamCtx, resp.Body, writer, recorder, started)
 	}()
 	stream := wrapAgenticStreamSnapshot(reader, func(streamErr error) error {
 		return c.snapshotFailure(ctx, recorder, started, input, options, payload, true, streamErr)
@@ -300,7 +305,7 @@ func (c *geminiClient) endpointURL(modelName string, stream bool) (string, error
 // pumpGeminiStream 读取 SSE 事件并逐块下发增量消息
 // parentCtx 是调用方上下文，streamCtx 是本次请求的 Provider 超时上下文；
 // 两者区分中断与 Provider 超时，后者按可重试网络错误上抛
-func pumpGeminiStream(parentCtx, streamCtx context.Context, body io.Reader, writer *schema.StreamWriter[*schema.AgenticMessage]) {
+func pumpGeminiStream(parentCtx, streamCtx context.Context, body io.Reader, writer *schema.StreamWriter[*schema.AgenticMessage], recorder *snapshotAttemptRecorder, started time.Time) {
 	defer writer.Close()
 	builder := newGeminiStreamBuilder()
 	reader := bufio.NewReaderSize(body, 64<<10)
@@ -311,6 +316,11 @@ func pumpGeminiStream(parentCtx, streamCtx context.Context, body io.Reader, writ
 			return
 		}
 		if chunk, ok := decodeGeminiSSELine(line); ok {
+			if recorder != nil && chunk.UsageMetadata != nil {
+				if tokenUsage := usageFromGemini(chunk.UsageMetadata); tokenUsage != nil {
+					recorder.SetReportedUsage(started, tokenUsage, nil)
+				}
+			}
 			message, hasOutput, err := builder.consume(chunk)
 			if err != nil {
 				writer.Send(nil, err)

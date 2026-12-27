@@ -112,12 +112,14 @@ func (m *failoverModel) GenerateWithModelContext(ctx context.Context, build func
 			message, callErr = client.Generate(runCtx, input, opts...)
 			return callErr
 		})
-		if compressed, ok := m.compressedInputForImageError(err, input, client); ok {
-			err = m.runAttempt(ctx, name, compressed, opts, func(runCtx context.Context) error {
-				var callErr error
-				message, callErr = client.Generate(runCtx, compressed, opts...)
-				return callErr
-			})
+		if m.canCompressRetry(name) {
+			if compressed, ok := m.compressedInputForImageError(err, input, client); ok {
+				err = m.runSingleAttempt(ctx, name, compressed, opts, func(runCtx context.Context) error {
+					var callErr error
+					message, callErr = client.Generate(runCtx, compressed, opts...)
+					return callErr
+				})
+			}
 		}
 		if err == nil {
 			m.complete(name, agenticMessageTokens(message))
@@ -160,8 +162,10 @@ func (m *failoverModel) Stream(ctx context.Context, input []*schema.AgenticMessa
 		lastModel = name
 		m.reserve(name)
 		buffered, err := m.bufferedStreamAttempt(ctx, name, client, input, opts...)
-		if compressed, ok := m.compressedInputForImageError(err, input, client); ok {
-			buffered, err = m.bufferedStreamAttempt(ctx, name, client, compressed, opts...)
+		if m.canCompressRetry(name) {
+			if compressed, ok := m.compressedInputForImageError(err, input, client); ok {
+				buffered, err = m.bufferedSingleStreamAttempt(ctx, name, client, compressed, opts...)
+			}
 		}
 		if err == nil {
 			m.release(name)
@@ -218,11 +222,57 @@ func (m *failoverModel) bufferedStreamAttempt(
 	return buffered, nil
 }
 
-// compressedInputForImageError 按 Python orchestrator 语义，在单次模型尝试因 413
-// 或 data URI 单项超限失败后压缩图片并不消耗 retry 地重发一次；
+func (m *failoverModel) bufferedSingleStreamAttempt(
+	ctx context.Context,
+	name string,
+	client model.AgenticModel,
+	input []*schema.AgenticMessage,
+	opts ...model.Option,
+) ([]*schema.AgenticMessage, error) {
+	var buffered []*schema.AgenticMessage
+	err := m.runSingleAttempt(ctx, name, input, opts, func(runCtx context.Context) error {
+		reader, callErr := client.Stream(runCtx, input, opts...)
+		if callErr != nil {
+			return callErr
+		}
+		messages, readErr := drainAgenticStream(reader)
+		if readErr != nil {
+			return readErr
+		}
+		if len(messages) == 0 {
+			return &EmptyResponseError{Message: "流式响应内容为空"}
+		}
+		buffered = messages
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return buffered, nil
+}
+
+// canCompressRetry 仅当该模型重试预算大于 1 时允许做一次图片压缩重试
+func (m *failoverModel) canCompressRetry(name string) bool {
+	return m.attempts[name].Policy.MaxAttempts > 1
+}
+
+// compressedInputForImageError 在单次模型尝试因 413 或 data URI 单项超限失败后压缩图片；
 // Chat Completions 客户端已内置该重试，避免重复压缩。
 func (m *failoverModel) compressedInputForImageError(err error, input []*schema.AgenticMessage, client model.AgenticModel) ([]*schema.AgenticMessage, bool) {
 	return imageCompressionRetryInput(err, input, client)
+}
+
+func (m *failoverModel) runSingleAttempt(
+	ctx context.Context,
+	name string,
+	input []*schema.AgenticMessage,
+	opts []model.Option,
+	call func(context.Context) error,
+) error {
+	limits := m.attempts[name]
+	policy := limits.Policy
+	policy.MaxAttempts = 1
+	return m.runAttemptWithPolicy(ctx, name, policy, limits.HardTimeout, input, opts, call)
 }
 
 // runner 单个模型的重试与超时配置
@@ -248,7 +298,19 @@ func (m *failoverModel) runAttempt(
 	call func(context.Context) error,
 ) error {
 	limits := m.attempts[name]
-	runner := attemptRunner{Task: m.task, Model: name, Policy: limits.Policy, Timeout: limits.HardTimeout}
+	return m.runAttemptWithPolicy(ctx, name, limits.Policy, limits.HardTimeout, input, opts, call)
+}
+
+func (m *failoverModel) runAttemptWithPolicy(
+	ctx context.Context,
+	name string,
+	policy RetryPolicy,
+	hardTimeout time.Duration,
+	input []*schema.AgenticMessage,
+	opts []model.Option,
+	call func(context.Context) error,
+) error {
+	runner := attemptRunner{Task: m.task, Model: name, Policy: policy, Timeout: hardTimeout}
 	cfg, hasCfg := m.configs[name]
 	var snapshot *attemptSnapshotSource
 	if hasCfg {
@@ -262,7 +324,7 @@ func (m *failoverModel) runAttempt(
 	materialized := false
 	return runner.run(ctx, func(runCtx context.Context) error {
 		err := call(runCtx)
-		if err != nil && hasCfg && limits.HardTimeout > 0 && !materialized {
+		if err != nil && hasCfg && hardTimeout > 0 && !materialized {
 			if built := responseAttemptSnapshot(cfg, input, opts); built != nil {
 				*snapshot = *built
 			}

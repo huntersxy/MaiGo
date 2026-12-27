@@ -108,11 +108,6 @@ func mountMemoryWebUIRoutes(mr chi.Router, d Deps) {
 	mr.Get("/delete/operations/{operation_id}", d.handleMemoryDeleteOperationGet)
 	mr.Post("/delete/purge", d.handleMemoryDeletePurge)
 
-	mr.Post("/fuzzy-modify/preview", d.handleMemoryCorrectionPreview("memory_fuzzy_modify_admin"))
-	mr.Post("/fuzzy-modify/execute", d.handleMemoryCorrectionExecute("memory_fuzzy_modify_admin"))
-	mr.Get("/fuzzy-modify/plans", d.handleMemoryCorrectionList("memory_fuzzy_modify_admin"))
-	mr.Get("/fuzzy-modify/plans/{plan_id}", d.handleMemoryCorrectionGet("memory_fuzzy_modify_admin"))
-	mr.Post("/fuzzy-modify/plans/{plan_id}/rollback", d.handleMemoryCorrectionRollback("memory_fuzzy_modify_admin"))
 	mr.Post("/corrections/preview", d.handleMemoryCorrectionPreview("memory_correction_admin"))
 	mr.Post("/corrections/execute", d.handleMemoryCorrectionExecute("memory_correction_admin"))
 	mr.Get("/corrections/plans", d.handleMemoryCorrectionList("memory_correction_admin"))

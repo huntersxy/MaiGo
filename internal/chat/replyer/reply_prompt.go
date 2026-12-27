@@ -187,7 +187,6 @@ func (b *PromptBuilder) buildReplyTemplateContext(history []ChatMessage, req Rep
 			return nil, err
 		}
 	}
-	intent, _ := req.ReplyToolArgs["expression_intent"].(map[string]any)
 	intentBlock := ""
 	if requestedIntent := strings.TrimSpace(stringValue(req.ReplyToolArgs["reply_intent"])); requestedIntent != "" {
 		var err error
@@ -196,7 +195,7 @@ func (b *PromptBuilder) buildReplyTemplateContext(history []ChatMessage, req Rep
 			return nil, err
 		}
 	}
-	combinedReference := joinBlocks("\n\n", analysis, strings.TrimSpace(intentBlock), expressionIntentGuidance(b.Config.PromptLocale, intent))
+	combinedReference := joinBlocks("\n\n", analysis, strings.TrimSpace(intentBlock), expressionIntentGuidance(b.Config.PromptLocale, req.ReplyToolArgs["expression_intent"]))
 	replyStyle := b.SelectTemporaryReplyStyle()
 	if strings.TrimSpace(replyStyle) == "" {
 		replyStyle = b.SelectReplyStyle()

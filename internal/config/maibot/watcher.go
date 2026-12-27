@@ -15,13 +15,8 @@ import (
 const (
 	defaultWatchPollInterval = 500 * time.Millisecond
 	defaultWatchDebounce     = 600 * time.Millisecond
-	defaultReloadMinInterval = time.Second
-	// defaultCallbackTimeout 对齐 Python config.py 传给 FileWatcher 的 callback_timeout_s=15
-	defaultCallbackTimeout = 15 * time.Second
-	// defaultCallbackFailureThreshold 连续失败多少次后进入冷却
-	defaultCallbackFailureThreshold = 3
-	// defaultCallbackCooldown 对齐 Python config.py 的 callback_cooldown_s=30
-	defaultCallbackCooldown = 30 * time.Second
+	defaultCallbackTimeout   = 20 * time.Second
+	defaultCallbackCooldown  = 0
 )
 
 type fileSnap struct {
@@ -91,16 +86,13 @@ func (o *ConfigWatcherOptions) applyDefaults() {
 	if o.Debounce <= 0 {
 		o.Debounce = defaultWatchDebounce
 	}
-	if o.MinReloadInterval <= 0 {
-		o.MinReloadInterval = defaultReloadMinInterval
-	}
 	if o.CallbackTimeout <= 0 {
 		o.CallbackTimeout = defaultCallbackTimeout
 	}
 	if o.CallbackFailureThreshold <= 0 {
-		o.CallbackFailureThreshold = defaultCallbackFailureThreshold
+		o.CallbackFailureThreshold = 3
 	}
-	if o.CallbackCooldown <= 0 {
+	if o.CallbackCooldown < 0 {
 		o.CallbackCooldown = defaultCallbackCooldown
 	}
 	if o.Logger == nil {
@@ -242,7 +234,7 @@ func (h *InstanceHolder) StartConfigWatcher(ctx context.Context, opts ConfigWatc
 				}
 
 				now := time.Now()
-				if !cooldownUntil.IsZero() && now.Before(cooldownUntil) {
+				if opts.CallbackCooldown > 0 && !cooldownUntil.IsZero() && now.Before(cooldownUntil) {
 					stats.callbacksSkippedCooldown.Add(1)
 					log.Debug("配置变更回调处于冷却中，跳过本批变更",
 						zap.String("instance_dir", h.dir),
@@ -251,7 +243,7 @@ func (h *InstanceHolder) StartConfigWatcher(ctx context.Context, opts ConfigWatc
 					continue
 				}
 
-				if !policyPending && !lastReload.IsZero() && time.Since(lastReload) < opts.MinReloadInterval {
+				if !policyPending && opts.MinReloadInterval > 0 && !lastReload.IsZero() && time.Since(lastReload) < opts.MinReloadInterval {
 					debounceUntil = time.Now().Add(opts.MinReloadInterval - time.Since(lastReload))
 					continue
 				}
@@ -310,8 +302,7 @@ func (h *InstanceHolder) StartConfigWatcher(ctx context.Context, opts ConfigWatc
 					consecutiveFailures = 0
 				}
 
-				if consecutiveFailures >= opts.CallbackFailureThreshold {
-					// 与 Python _mark_callback_failure 一致：进入冷却后清零连续失败计数
+				if opts.CallbackCooldown > 0 && consecutiveFailures >= opts.CallbackFailureThreshold {
 					cooldownUntil = time.Now().Add(opts.CallbackCooldown)
 					consecutiveFailures = 0
 					log.Warn("配置变更回调连续失败，进入冷却",

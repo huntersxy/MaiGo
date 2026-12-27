@@ -150,11 +150,12 @@ func (m *Manager) ensureSaved(ctx context.Context, content []byte, hash string, 
 		created = true
 	} else {
 		if err := m.mem.WithContext(ctx).GetDB().Model(&memory.EmojiRecord{}).Where("id = ?", row.ID).
-			Updates(map[string]any{"full_path": storedPath, "no_file_flag": false}).Error; err != nil {
+			Updates(map[string]any{"full_path": storedPath, "no_file_flag": false, "file_missing_since": nil}).Error; err != nil {
 			return nil, false, fmt.Errorf("emojisystem: 回填表情包文件路径失败: %w", err)
 		}
 		row.FullPath = storedPath
 		row.NoFileFlag = false
+		row.FileMissingSince = nil
 	}
 	item := emojiFromRecord(*row)
 	return &item, created, nil

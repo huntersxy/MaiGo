@@ -19,12 +19,30 @@ type Hooks struct {
 	RefreshDesktop  func()
 }
 
+const maxDispatchSessions = 8
+
 type Service struct {
-	mu     sync.Mutex
-	repo   *Repository
-	hooks  Hooks
-	cancel context.CancelFunc
-	worker chan struct{}
+	mu          sync.Mutex
+	itemLocksMu sync.Mutex
+	itemLocks   map[string]*sync.Mutex
+	repo        *Repository
+	hooks       Hooks
+	cancel      context.CancelFunc
+	worker      chan struct{}
+}
+
+func (s *Service) lockItem(todoID string) *sync.Mutex {
+	s.itemLocksMu.Lock()
+	defer s.itemLocksMu.Unlock()
+	if s.itemLocks == nil {
+		s.itemLocks = make(map[string]*sync.Mutex)
+	}
+	lock := s.itemLocks[todoID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		s.itemLocks[todoID] = lock
+	}
+	return lock
 }
 
 var defaultService = &Service{}
@@ -110,7 +128,7 @@ func (s *Service) Command(ctx context.Context, command map[string]any, sessionID
 	result, err := s.repo.execute(ctx, command, sessionID, s.hooks)
 	refresh := s.hooks.RefreshDesktop
 	s.mu.Unlock()
-	if err == nil && refresh != nil && action != "list" && action != "image" && action != "claim_due" {
+	if err == nil && refresh != nil && action != "list" && action != "image" {
 		refresh()
 	}
 	return result, err
@@ -118,9 +136,9 @@ func (s *Service) Command(ctx context.Context, command map[string]any, sessionID
 
 func allowedAction(ctx context.Context, hooks Hooks, sessionID, action string) bool {
 	switch action {
-	case "list", "add", "update", "complete", "cancel", "claim_due":
+	case "list", "add", "update", "complete", "cancel":
 		return true
-	case "delete", "claim_condition", "finish":
+	case "delete", "claim_condition":
 		return hooks.OwnerCheck != nil && hooks.OwnerCheck(ctx, sessionID)
 	default:
 		return false
@@ -133,42 +151,81 @@ func (s *Service) Tick(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("日程服务尚未启动")
 	}
-	sessions := s.repo.sessionIDs()
 	ready := s.hooks.DesktopReady
-	s.mu.Unlock()
-	command := map[string]any{"action": "claim_due"}
+	var kind *string
 	if ready == nil || !ready() {
-		command["kind"] = "bot"
+		value := "bot"
+		kind = &value
 	}
-	for _, sessionID := range sessions {
+	dueSessions := s.repo.dueSessions(kind)
+	s.mu.Unlock()
+	if len(dueSessions) == 0 {
+		return nil
+	}
+	sem := make(chan struct{}, maxDispatchSessions)
+	var wg sync.WaitGroup
+	for _, sessionID := range dueSessions {
 		if err := ctx.Err(); err != nil {
-			return err
+			break
 		}
-		claimed, err := s.Command(ctx, command, sessionID)
-		if err != nil {
-			return err
-		}
-		for _, item := range claimed["items"].([]map[string]any) {
-			if err := s.dispatchClaimed(ctx, item); err != nil {
-				zap.L().Error("日程触发失败", zap.String("id", asString(item["id"])), zap.Error(err))
-			}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(sid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			s.tickSession(ctx, sid, kind)
+		}(sessionID)
+	}
+	wg.Wait()
+	return nil
+}
+
+func (s *Service) tickSession(ctx context.Context, sessionID string, kind *string) {
+	s.mu.Lock()
+	if s.repo == nil {
+		s.mu.Unlock()
+		return
+	}
+	store, err := s.repo.sessionStore(sessionID)
+	s.mu.Unlock()
+	if err != nil {
+		zap.L().Error("读取日程会话失败", zap.String("session_id", sessionID), zap.Error(err))
+		return
+	}
+	if err := store.FlushReceipts(); err != nil {
+		zap.L().Error("补写日程结算回执失败", zap.String("session_id", sessionID), zap.Error(err))
+		return
+	}
+	items, err := store.ClaimDue(kind)
+	if err != nil {
+		zap.L().Error("领取到期日程失败", zap.String("session_id", sessionID), zap.Error(err))
+		return
+	}
+	for _, item := range items {
+		if err := s.dispatchClaimed(ctx, item); err != nil {
+			zap.L().Error("日程触发失败", zap.String("id", asString(item["id"])), zap.Error(err))
 		}
 	}
-	return nil
 }
 
 func (s *Service) dispatchClaimed(ctx context.Context, claimed map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	todoID := asString(claimed["id"])
+	lock := s.lockItem(todoID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	s.mu.Lock()
 	if s.repo == nil {
 		s.mu.Unlock()
 		return errors.New("日程服务尚未启动")
 	}
-	store, item, err := s.repo.find(asString(claimed["session_id"]), asString(claimed["id"]))
+	store, item, err := s.repo.find(asString(claimed["session_id"]), todoID)
+	refresh := s.hooks.RefreshDesktop
+	s.mu.Unlock()
 	if err != nil || item["revision"] != claimed["revision"] || item["status"] != "dispatching" {
-		s.mu.Unlock()
 		return errors.New("待办已修改或删除，本次触发取消")
 	}
 	dispatchErr := s.dispatch(ctx, item)
@@ -176,9 +233,7 @@ func (s *Service) dispatchClaimed(ctx context.Context, claimed map[string]any) e
 	if dispatchErr != nil {
 		errorText = dispatchErr.Error()
 	}
-	finishErr := store.Finish(asString(item["id"]), asString(item["revision"]), errorText)
-	refresh := s.hooks.RefreshDesktop
-	s.mu.Unlock()
+	finishErr := store.Finish(todoID, asString(item["revision"]), errorText)
 	if refresh != nil && finishErr == nil {
 		refresh()
 	}

@@ -9,10 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
-
-const deepseekMaxQueryRunes = 128
 
 // DeepSeekProvider 调用 DeepSeek Search / Fetch API（OpenAI 兼容根地址）
 type DeepSeekProvider struct {
@@ -56,9 +53,6 @@ func (d DeepSeekProvider) endpoint(action string) string {
 }
 
 func (d DeepSeekProvider) Search(ctx context.Context, query string, maxResults int) (*SearchResult, error) {
-	if utf8.RuneCountInString(query) > deepseekMaxQueryRunes {
-		return nil, NewError("DeepSeek 搜索词不能超过 128 个字符，请缩短后重试")
-	}
 	data, err := d.post(ctx, d.endpoint("search"), map[string]any{
 		"query":        query,
 		"count":        maxResults,

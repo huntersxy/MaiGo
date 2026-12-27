@@ -300,6 +300,66 @@ func (m *ChatManager) GetSessionBySessionID(sessionID string) (*BotChatSession, 
 	return session, true
 }
 
+// ResolveUniqueOutboundRoute 从已注册会话中按目标反查唯一的 (account_id, scope) 归属
+func (m *ChatManager) ResolveUniqueOutboundRoute(platform, targetID string, isGroup bool, accountID, scope string) (resolvedAccount string, resolvedScope string, ambiguous bool) {
+	resolvedAccount = strings.TrimSpace(accountID)
+	resolvedScope = strings.TrimSpace(scope)
+	if resolvedAccount != "" && resolvedScope != "" {
+		return resolvedAccount, resolvedScope, false
+	}
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	targetID = strings.TrimSpace(targetID)
+	if platform == "" || targetID == "" || m == nil {
+		return resolvedAccount, resolvedScope, false
+	}
+	type routePair struct{ account, scope string }
+	matches := map[routePair]struct{}{}
+	m.mu.RLock()
+	for _, candidate := range m.sessions {
+		if candidate == nil || candidate.IsGroup() != isGroup {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(candidate.Record.Platform)) != platform {
+			continue
+		}
+		candidateTarget := pointerText(candidate.Record.UserID)
+		if isGroup {
+			candidateTarget = pointerText(candidate.Record.GroupID)
+		}
+		if candidateTarget != targetID {
+			continue
+		}
+		candidateAccount := pointerText(candidate.Record.AccountID)
+		if candidateAccount == "" {
+			continue
+		}
+		candidateScope := pointerText(candidate.Record.Scope)
+		if resolvedAccount != "" && candidateAccount != resolvedAccount {
+			continue
+		}
+		if resolvedScope != "" && candidateScope != resolvedScope {
+			continue
+		}
+		matches[routePair{account: candidateAccount, scope: candidateScope}] = struct{}{}
+	}
+	m.mu.RUnlock()
+	if len(matches) == 1 {
+		for pair := range matches {
+			if resolvedAccount == "" {
+				resolvedAccount = pair.account
+			}
+			if resolvedScope == "" {
+				resolvedScope = pair.scope
+			}
+		}
+		return resolvedAccount, resolvedScope, false
+	}
+	if len(matches) > 1 && resolvedAccount == "" {
+		return "", resolvedScope, true
+	}
+	return resolvedAccount, resolvedScope, false
+}
+
 // ForgetSession 从运行期缓存移除，避免定期保存把已删除聊天流写回数据库。
 func (m *ChatManager) ForgetSession(sessionID string) {
 	if m == nil {
@@ -310,6 +370,9 @@ func (m *ChatManager) ForgetSession(sessionID string) {
 		return
 	}
 	m.mu.Lock()
+	if session := m.sessions[sessionID]; session != nil {
+		session.Context = nil
+	}
 	delete(m.sessions, sessionID)
 	delete(m.lastMessages, sessionID)
 	m.mu.Unlock()
@@ -369,12 +432,21 @@ func (m *ChatManager) GetSessionName(session *BotChatSession) string {
 		}
 		return ""
 	}
-	if name := pointerText(session.Record.UserNickname); name != "" {
+	if name := firstNonEmptyString(pointerText(session.Record.UserCardname), pointerText(session.Record.UserNickname)); name != "" {
 		return name + "的私聊"
 	}
 	if session.Context != nil && session.Context.Message != nil {
-		if name := session.Context.Message.Nickname(); name != "" {
+		if name := firstNonEmptyString(session.Context.Message.GroupCard(), session.Context.Message.Nickname()); name != "" {
 			return name + "的私聊"
+		}
+	}
+	return ""
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
 		}
 	}
 	return ""

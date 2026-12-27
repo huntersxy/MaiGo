@@ -4,18 +4,20 @@ package memruntime
 
 // KernelSearchRequest 对应内核搜索请求
 type KernelSearchRequest struct {
-	Query         string
-	Limit         int
-	Mode          string
-	ChatID        string
-	SharedChatIDs []string
-	PersonID      string
-	TimeStart     any
-	TimeEnd       any
+	Query           string
+	Limit           int
+	Mode            string
+	ChatID          string
+	SharedChatIDs   []string
+	PersonID        string
+	TimeStart       any
+	TimeEnd         any
 	// RespectFilter 为空表示未设置，按 Python 默认 true 处理
-	RespectFilter *bool
-	UserID        string
-	GroupID       string
+	RespectFilter   *bool
+	UserID          string
+	GroupID         string
+	Purpose         string
+	InstallationIDs []string
 }
 
 // KernelRecentChatContextRequest 对应 TopicGraphRetriever 群聊请求
@@ -32,7 +34,7 @@ type KernelRecentChatContextRequest struct {
 // NewKernelSearchRequest 返回与 Python dataclass 默认值一致的请求
 func NewKernelSearchRequest() KernelSearchRequest {
 	enabled := true
-	return KernelSearchRequest{Limit: 5, Mode: "search", RespectFilter: &enabled}
+	return KernelSearchRequest{Limit: 5, Mode: "search", RespectFilter: &enabled, Purpose: "memory"}
 }
 
 // NormalizedSearchTimeWindow 对应 _NormalizedSearchTimeWindow

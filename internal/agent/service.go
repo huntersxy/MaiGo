@@ -345,7 +345,12 @@ func (s *Service) resumeAfterError() {
 	}
 	s.paused = false
 	s.mu.Unlock()
-	_ = s.saveRuntimeState()
+	if err := s.saveRuntimeState(); err != nil {
+		s.mu.Lock()
+		s.paused = true
+		s.mu.Unlock()
+		return
+	}
 	s.Wake()
 }
 

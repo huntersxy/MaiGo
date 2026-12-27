@@ -10,15 +10,27 @@ import (
 	"MaiGo/internal/llm_models/contract"
 )
 
-// resolveModelPrices 对齐 MaiBot LLMUsageRecorder._resolve_prices：
-// 按请求开始时刻的本地 HH:MM 选择 price_periods，未匹配时使用模型基础价格
+// resolveModelPrices 按请求开始时刻的本地日期与时间选择 price_periods，未匹配时使用模型基础价格
 func resolveModelPrices(cfg ModelConfig, at time.Time) (priceIn, cachePriceIn, priceOut float64) {
 	if at.IsZero() {
 		at = time.Now()
 	}
 	local := at.Local()
+	if len(cfg.PriceExcludedDates) > 0 {
+		today := local.Format("2006-01-02")
+		for _, excluded := range cfg.PriceExcludedDates {
+			if strings.TrimSpace(excluded) == today {
+				return cfg.PriceIn, cfg.CachePriceIn, cfg.PriceOut
+			}
+		}
+	}
+	weekday := local.Weekday()
+	isWeekday := weekday != time.Saturday && weekday != time.Sunday
 	minutes := local.Hour()*60 + local.Minute()
 	for _, period := range cfg.PricePeriods {
+		if period.WeekdaysOnly && !isWeekday {
+			continue
+		}
 		start, okStart := parsePriceClock(period.StartTime)
 		end, okEnd := parsePriceClock(period.EndTime)
 		if !okStart || !okEnd {

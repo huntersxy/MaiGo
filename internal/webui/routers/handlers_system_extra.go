@@ -111,7 +111,19 @@ func (d Deps) handleSystemReloadConfig(w http.ResponseWriter, r *http.Request) {
 	if !d.requireAuth(w, r) {
 		return
 	}
+	if d.ReloadBotConfig != nil {
+		if err := d.ReloadBotConfig(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "配置重载失败，请检查主程序日志"})
+			return
+		}
+	}
+	if d.ReloadModelConfig != nil {
+		if err := d.ReloadModelConfig(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "配置重载失败，请检查主程序日志"})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true, "message": "配置重载功能待实现",
+		"success": true, "message": "配置已重载",
 	})
 }

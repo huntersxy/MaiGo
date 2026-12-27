@@ -456,6 +456,11 @@ func ParsePluginGatewayReceipt(response map[string]any) (DeliveryStatus, string,
 			return DeliveryStatusFailed, externalID, metadata, firstNonEmptyString(stringValue(result["error"]), stringValue(result["message"]), "消息网关发送失败")
 		}
 		return DeliveryStatusSent, externalID, metadata, ""
+	case bool:
+		if !result {
+			return DeliveryStatusFailed, "", nil, "消息网关返回 False"
+		}
+		return DeliveryStatusSent, "", nil, ""
 	case string:
 		return DeliveryStatusSent, strings.TrimSpace(result), nil, ""
 	case nil:

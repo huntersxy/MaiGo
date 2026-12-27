@@ -226,16 +226,12 @@ func ValidateRemoteChatRequest(payload map[string]any) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("图文请求必须包含 text 字符串和 images 列表")
 	}
-	images, ok := payload["images"].([]any)
+	rawImages, ok := payload["images"].([]any)
 	if !ok {
 		return nil, fmt.Errorf("图文请求必须包含 text 字符串和 images 列表")
 	}
-	text = strings.TrimSpace(text)
-	if len([]rune(text)) > 10000 || len(images) > 4 || (text == "" && len(images) == 0) {
-		return nil, fmt.Errorf("最多 10000 字、4 张图片，消息不能为空")
-	}
-	normalized := make([]any, 0, len(images))
-	for _, raw := range images {
+	req := ChatRequest{Text: text, Images: make([]ChatRequestImage, 0, len(rawImages))}
+	for _, raw := range rawImages {
 		item, ok := raw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("图片必须包含 base64 数据")
@@ -244,29 +240,17 @@ func ValidateRemoteChatRequest(payload map[string]any) (map[string]any, error) {
 		if !ok {
 			return nil, fmt.Errorf("图片必须包含 base64 数据")
 		}
-		if len(encoded) > (remoteMaxImageBytes+2)/3*4 {
-			return nil, fmt.Errorf("每张图片不能超过 8 MiB")
-		}
-		data, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			return nil, fmt.Errorf("图片数据无效")
-		}
-		if len(data) > remoteMaxImageBytes {
-			return nil, fmt.Errorf("每张图片不能超过 8 MiB")
-		}
-		config, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("图片数据无效")
-		}
-		if format != "png" && format != "jpeg" && format != "webp" && format != "gif" {
-			return nil, fmt.Errorf("仅支持 PNG、JPEG、WebP 或 GIF 图片")
-		}
-		if config.Width*config.Height > 25_000_000 {
-			return nil, fmt.Errorf("图片不能超过 2500 万像素")
-		}
-		normalized = append(normalized, map[string]any{"base64": encoded, "mime_type": imageMIME(format)})
+		req.Images = append(req.Images, ChatRequestImage{Base64: encoded})
 	}
-	return map[string]any{"text": text, "images": normalized}, nil
+	validated, err := ValidateChatRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	normalized := make([]any, 0, len(validated.Images))
+	for _, img := range validated.Images {
+		normalized = append(normalized, map[string]any{"base64": img.Base64, "mime_type": img.MimeType})
+	}
+	return map[string]any{"text": validated.Text, "images": normalized}, nil
 }
 
 // ValidateRemoteScreenshot 校验真实 PNG 与捕获时间，摘要和尺寸由服务端重新计算

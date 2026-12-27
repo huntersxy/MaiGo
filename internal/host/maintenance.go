@@ -178,6 +178,11 @@ func (m *HostMaintenance) PrepareUpdate(target string) (map[string]any, error) {
 		return nil, err
 	}
 	if err := m.supervisor.EnterMaintenance(); err != nil {
+		var shutdownErr *BotShutdownError
+		if errors.As(err, &shutdownErr) {
+			_ = selfupdate.ClearPendingUpdate(root)
+			return nil, err
+		}
 		_ = selfupdate.ClearPendingUpdate(root)
 		return nil, err
 	}
@@ -197,7 +202,7 @@ func (m *HostMaintenance) TransferData(botID string, operation func() error) err
 			unlock()
 		}
 	}()
-	if err := m.supervisor.RunFileOperation(botID, operation); err != nil {
+	if err := m.supervisor.RunFileOperationWithMode(botID, operation, false); err != nil {
 		return err
 	}
 	unlock()
@@ -206,12 +211,38 @@ func (m *HostMaintenance) TransferData(botID string, operation func() error) err
 	if err != nil {
 		return err
 	}
-	journal := importJournalPath(bot)
-	if bot.DesiredState == "running" {
-		if _, err := os.Stat(journal); os.IsNotExist(err) {
-			if _, startErr := m.supervisor.Start(botID); startErr != nil {
-				return fmt.Errorf("数据传输已完成，但恢复 Bot 失败: %w", startErr)
-			}
+	if bot.DesiredState == "running" && m.supervisor.workspace.OperationBlocker(bot, "") == "" {
+		if _, startErr := m.supervisor.Start(botID); startErr != nil {
+			return fmt.Errorf("数据传输已完成，但恢复 Bot 失败: %w", startErr)
+		}
+	}
+	return nil
+}
+
+// TransferDataWithMode 与 TransferData 相同，允许导入事务绕过待恢复阻断以继续恢复
+func (m *HostMaintenance) TransferDataWithMode(botID string, importing bool, operation func() error) error {
+	unlock, err := m.tryLock()
+	if err != nil {
+		return err
+	}
+	released := false
+	defer func() {
+		if !released {
+			unlock()
+		}
+	}()
+	if err := m.supervisor.RunFileOperationWithMode(botID, operation, importing); err != nil {
+		return err
+	}
+	unlock()
+	released = true
+	bot, err := m.supervisor.workspace.Registry.GetBot(botID)
+	if err != nil {
+		return err
+	}
+	if bot.DesiredState == "running" && m.supervisor.workspace.OperationBlocker(bot, "") == "" {
+		if _, startErr := m.supervisor.Start(botID); startErr != nil {
+			return fmt.Errorf("数据传输已完成，但恢复 Bot 失败: %w", startErr)
 		}
 	}
 	return nil

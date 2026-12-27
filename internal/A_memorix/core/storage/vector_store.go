@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	memorixutils "MaiGo/internal/A_memorix/core/utils"
 )
@@ -346,6 +348,9 @@ type VectorStore struct {
 
 	scanSnap *vectorScanSnapshot
 
+	cacheBudgetMiB     int
+	lastSearchUnixNano atomic.Int64
+
 	ioMu         sync.RWMutex
 	readFile     *os.File
 	readFilePath string
@@ -353,6 +358,45 @@ type VectorStore struct {
 	mappedSize   int64
 
 	lock *reentrantMutex
+}
+
+// SetCacheBudgetMiB 设置向量索引内存预算（MiB），0 表示不限制
+func (s *VectorStore) SetCacheBudgetMiB(mib int) {
+	if s == nil {
+		return
+	}
+	if mib < 0 {
+		mib = 0
+	}
+	s.cacheBudgetMiB = mib
+}
+
+// CacheBudgetMiB 返回向量索引内存预算（MiB）
+func (s *VectorStore) CacheBudgetMiB() int {
+	if s == nil {
+		return 0
+	}
+	return s.cacheBudgetMiB
+}
+
+// recordSearchPressure 记录近期发生检索操作，供后台自适应回填避让
+func (s *VectorStore) recordSearchPressure() {
+	if s == nil {
+		return
+	}
+	s.lastSearchUnixNano.Store(time.Now().UnixNano())
+}
+
+// HasSearchPressure 判断在 window 时间窗口内是否存在活跃检索压力
+func (s *VectorStore) HasSearchPressure(now time.Time, window time.Duration) bool {
+	if s == nil || window <= 0 {
+		return false
+	}
+	last := s.lastSearchUnixNano.Load()
+	if last <= 0 {
+		return false
+	}
+	return now.UnixNano()-last <= window.Nanoseconds()
 }
 
 // vectorScanSnapshot 是按磁盘物理偏移排序的不可变活跃条目视图，

@@ -68,6 +68,7 @@ type BackgroundTaskDeps struct {
 	ProcessPersonProfileRefreshQueue func(ctx context.Context, limit int) (map[string]any, error)
 	ProfileRefreshQueueInterval      func() float64
 	ProfileRefreshQueueBatchSize     func() int
+	ProcessPersonVerificationOnce    func(ctx context.Context) error
 
 	BackgroundStopping    func() bool
 	SetBackgroundStopping func(bool)
@@ -212,6 +213,12 @@ func (s *BackgroundTaskService) StartBackgroundTasks(ctx context.Context) error 
 			name    string
 			factory func(ctx context.Context) error
 		}{"dual_vector_auto_migration", s.DualVectorAutoMigrationLoop})
+	}
+	if s.deps.ProcessPersonVerificationOnce != nil && pyTruthy(s.cfg("person_profile.attribution_verification_enabled", true)) {
+		loops = append(loops, struct {
+			name    string
+			factory func(ctx context.Context) error
+		}{"person_fact_verification", s.personVerificationLoop})
 	}
 	for _, item := range loops {
 		factory := item.factory
@@ -465,6 +472,11 @@ func (s *BackgroundTaskService) EmbeddingProbeLoop(ctx context.Context) error {
 	return nil
 }
 
+const (
+	backfillPressureWindowSeconds = 2.0
+	backfillMaxDeferralSeconds    = 5.0
+)
+
 // ParagraphVectorBackfillLoop 对齐 _paragraph_vector_backfill_loop
 func (s *BackgroundTaskService) ParagraphVectorBackfillLoop(ctx context.Context) error {
 	for !s.stopping() {
@@ -472,6 +484,7 @@ func (s *BackgroundTaskService) ParagraphVectorBackfillLoop(ctx context.Context)
 		if s.deps.ParagraphBackfillIntervalSeconds != nil {
 			interval = s.deps.ParagraphBackfillIntervalSeconds()
 		}
+		wakeAt := time.Now().Add(time.Duration(mathMax(0.0, interval) * float64(time.Second)))
 		if err := s.SleepBackground(ctx, interval); err != nil {
 			return err
 		}
@@ -483,6 +496,20 @@ func (s *BackgroundTaskService) ParagraphVectorBackfillLoop(ctx context.Context)
 		}
 		if s.deps.IsEmbeddingDegraded != nil && s.deps.IsEmbeddingDegraded() {
 			continue
+		}
+		if pyTruthy(s.cfg("embedding.paragraph_vector_backfill.adaptive_scheduling", false)) {
+			if err := s.waitForBackfillCapacity(ctx, wakeAt); err != nil {
+				return err
+			}
+			if s.stopping() {
+				break
+			}
+			if s.deps.ParagraphBackfillEnabled != nil && !s.deps.ParagraphBackfillEnabled() {
+				continue
+			}
+			if s.deps.IsEmbeddingDegraded != nil && s.deps.IsEmbeddingDegraded() {
+				continue
+			}
 		}
 		if s.deps.RunParagraphBackfillOnce == nil {
 			continue
@@ -496,6 +523,36 @@ func (s *BackgroundTaskService) ParagraphVectorBackfillLoop(ctx context.Context)
 			maxRetry = s.deps.ParagraphBackfillMaxRetry()
 		}
 		s.deps.RunParagraphBackfillOnce(ctx, limit, maxRetry, "loop")
+	}
+	return nil
+}
+
+// waitForBackfillCapacity 在领任务前按检索/调度压力最多让出 5.0s
+func (s *BackgroundTaskService) waitForBackfillCapacity(ctx context.Context, wakeAt time.Time) error {
+	now := time.Now()
+	deadline := now.Add(time.Duration(backfillMaxDeferralSeconds * float64(time.Second)))
+	window := time.Duration(backfillPressureWindowSeconds * float64(time.Second))
+	for !s.stopping() {
+		loopLate := now.Sub(wakeAt) >= 100*time.Millisecond
+		searchWaited := false
+		if s.deps.VectorStores != nil {
+			for _, store := range s.deps.VectorStores(ctx) {
+				if store != nil && store.HasSearchPressure(now, window) {
+					searchWaited = true
+					break
+				}
+			}
+		}
+		if (!loopLate && !searchWaited) || !now.Before(deadline) {
+			return nil
+		}
+		remaining := deadline.Sub(now).Seconds()
+		delay := math.Min(0.5, remaining)
+		wakeAt = now.Add(time.Duration(delay * float64(time.Second)))
+		if err := s.SleepBackground(ctx, delay); err != nil {
+			return err
+		}
+		now = time.Now()
 	}
 	return nil
 }
@@ -627,6 +684,25 @@ func (s *BackgroundTaskService) PersonProfileRefreshQueueLoop(ctx context.Contex
 		}
 		if _, err := s.deps.ProcessPersonProfileRefreshQueue(ctx, limit); err != nil {
 			s.LoggerWarn("person_profile_refresh_queue loop 异常: %v", err)
+		}
+	}
+	return nil
+}
+
+// personVerificationLoop 后台定期处理待核验人物归属与候选回写
+func (s *BackgroundTaskService) personVerificationLoop(ctx context.Context) error {
+	for !s.stopping() {
+		if err := s.SleepBackground(ctx, 5.0); err != nil {
+			return err
+		}
+		if s.stopping() {
+			return nil
+		}
+		if err := s.deps.ProcessPersonVerificationOnce(ctx); err != nil {
+			s.LoggerWarn("人物归属后台核验失败: %v", err)
+			if err := s.SleepBackground(ctx, 60.0); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

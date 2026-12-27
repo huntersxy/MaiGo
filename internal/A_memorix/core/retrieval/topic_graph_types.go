@@ -58,6 +58,9 @@ type TopicGraphConfig struct {
 	ActiveTopTopics         int
 	TopicRoutingTemperature float64
 	Hop1Decay               float64
+
+	TopicIndexSnapshot   string
+	TopicBuildScratchDir string
 	Hop2Decay               float64
 	TopicGateStrength       float64
 

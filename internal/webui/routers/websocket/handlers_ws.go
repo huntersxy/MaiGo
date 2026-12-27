@@ -637,11 +637,12 @@ func (s *unifiedWSSession) stopMonitorStream() {
 
 func webUIEntryMap(entry logger.WebUIEntry) map[string]any {
 	return map[string]any{
-		"id":        entry.ID,
-		"timestamp": entry.Timestamp,
-		"level":     entry.Level,
-		"module":    entry.Module,
-		"message":   entry.Message,
+		"id":                entry.ID,
+		"timestamp":         entry.Timestamp,
+		"level":             entry.Level,
+		"module":            entry.Module,
+		"moduleDisplayName": logger.ModuleDisplayName(entry.Module),
+		"message":           entry.Message,
 	}
 }
 

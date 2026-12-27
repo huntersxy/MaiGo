@@ -100,6 +100,8 @@ type BundleAdminDeps struct {
 	PersistVectors func()
 	// RebuildGraph 卸载后重建关系图与关系别名
 	RebuildGraph func(ctx context.Context) (map[string]any, error)
+	// IsChatFiltered 判断聊天流是否被过滤（供 catalog 使用）
+	IsChatFiltered func(respectFilter bool, streamID string, groupID string, userID string) bool
 }
 
 // BundleAdminService 对齐 MemoryBundleAdminService
@@ -187,6 +189,13 @@ func (s *BundleAdminService) MemoryBundleAdmin(ctx context.Context, action strin
 	}
 	act := strings.ToLower(strings.TrimSpace(action))
 	switch act {
+	case "catalog":
+		return NewKnowledgeSearchService(s.Base, SearchDeps{IsChatFiltered: s.deps.IsChatFiltered}).Catalog(
+			asString(payload["chat_id"]),
+			asStringList(payload["shared_chat_ids"]),
+			asString(payload["group_id"]),
+			asString(payload["user_id"]),
+		), nil
 	case "export":
 		return s.exportBundle(payload), nil
 	case "inspect":

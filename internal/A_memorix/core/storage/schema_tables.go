@@ -27,6 +27,92 @@ CREATE TABLE IF NOT EXISTS person_identity_aliases (
 )
 `
 
+const ddlObservedPersonNames = `
+CREATE TABLE IF NOT EXISTS observed_person_names (
+    platform TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    person_id TEXT NOT NULL REFERENCES person_identities(person_id) ON DELETE CASCADE,
+    PRIMARY KEY(platform, group_id, name, person_id)
+)
+`
+
+const ddlPersonFactVerification = `
+CREATE TABLE IF NOT EXISTS person_fact_verification (
+    paragraph_hash TEXT NOT NULL REFERENCES paragraphs(hash) ON DELETE CASCADE,
+    person_id TEXT NOT NULL,
+    fact TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','verified','conflict','insufficient')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    proof TEXT NOT NULL DEFAULT '',
+    supplement TEXT NOT NULL DEFAULT '[]',
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    was_verified INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(paragraph_hash, person_id, fact)
+)
+`
+
+const ddlPersonWritebackCandidates = `
+CREATE TABLE IF NOT EXISTS person_writeback_candidates (
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    retry_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+)
+`
+
+const ddlObservedGroupCursor = `
+CREATE TABLE IF NOT EXISTS observed_group_cursor (
+    group_id TEXT PRIMARY KEY,
+    last_message INTEGER NOT NULL,
+    pending INTEGER NOT NULL
+)
+`
+
+const ddlPersonVerificationCursor = `
+CREATE TABLE IF NOT EXISTS person_verification_cursor (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    last_row INTEGER NOT NULL
+)
+`
+
+const ddlIdentityBindingConflicts = `
+CREATE TABLE IF NOT EXISTS identity_binding_conflicts (
+    platform TEXT,
+    user_id TEXT,
+    expected_id TEXT,
+    previous TEXT,
+    PRIMARY KEY(platform, user_id, expected_id, previous)
+)
+`
+
+const ddlIdentityRepairLog = `
+CREATE TABLE IF NOT EXISTS identity_repair_log (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    item TEXT NOT NULL,
+    previous TEXT,
+    updated TEXT,
+    recorded_at REAL DEFAULT (unixepoch())
+)
+`
+
+const ddlObservedNamesBaseline = `
+CREATE TABLE IF NOT EXISTS observed_names_baseline (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    last_message INTEGER NOT NULL
+)
+`
+
+const ddlObservedNamesCursor = `
+CREATE TABLE IF NOT EXISTS observed_names_cursor (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    last_message INTEGER NOT NULL
+)
+`
+
 // _ensure_episode_empty_group_table · Python L55
 const ddlEpisodeEmptyGroups = `
 CREATE TABLE IF NOT EXISTS episode_empty_groups (
@@ -160,6 +246,7 @@ CREATE TABLE IF NOT EXISTS knowledge_package_paragraphs (
     installation_id TEXT NOT NULL,
     doc_id TEXT NOT NULL,
     paragraph_hash TEXT NOT NULL,
+    document_metadata_json TEXT,
     PRIMARY KEY (installation_id, doc_id),
     FOREIGN KEY (installation_id) REFERENCES knowledge_packages(installation_id) ON DELETE CASCADE,
     FOREIGN KEY (paragraph_hash) REFERENCES paragraphs(hash) ON DELETE CASCADE

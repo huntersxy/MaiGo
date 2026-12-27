@@ -41,6 +41,14 @@ func DefaultDeduplicator() (*MessageDeduplicator, error) {
 	return NewMessageDeduplicator(300*time.Second, 10000)
 }
 
+// HasSeen 查询已完成的消息，不提前占用去重窗口
+func (d *MessageDeduplicator) HasSeen(dedupeKey string) bool {
+	if d == nil || d.items == nil {
+		return false
+	}
+	return d.items.Has(dedupeKey)
+}
+
 // MarkSeen 标记去重键；首次见到返回 true，重复返回 false
 func (d *MessageDeduplicator) MarkSeen(dedupeKey string) bool {
 	if d == nil || d.items == nil {

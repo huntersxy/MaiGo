@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
@@ -783,7 +784,7 @@ func dictSegmentCommandType(data any) bool {
 // TextToStream 构建文本消息并发送
 func (s *SendService) TextToStream(ctx context.Context, text, sessionID, platform, accountID, scope, targetID string, options SendOptions) (SendResult, error) {
 	request := SendRequest{
-		MessageID: fmt.Sprintf("send_api_%d", time.Now().UnixMilli()), SessionID: sessionID, Platform: platform,
+		MessageID: fmt.Sprintf("send_api_%s", strings.ReplaceAll(uuid.NewString(), "-", "")), SessionID: sessionID, Platform: platform,
 		AccountID: accountID, Scope: scope, TargetID: targetID,
 		Segments: []platformio.Segment{{Kind: platformio.SegmentText, Text: text}}, PlainText: text,
 	}

@@ -13,6 +13,41 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// HasLiveParagraphsBySource 判断指定 source 下是否存在有效段落
+func (s *Store) HasLiveParagraphsBySource(source string, conn *Conn) (bool, error) {
+	token := normalizeEpisodeSource(source)
+	if token == "" {
+		return false, nil
+	}
+	c, err := s.ResolveConn(conn)
+	if err != nil {
+		return false, err
+	}
+	rows, err := c.Query(`SELECT *
+		FROM paragraphs
+		WHERE TRIM(COALESCE(source, '')) = ?
+		  AND (is_deleted IS NULL OR is_deleted = 0)
+		  AND COALESCE(json_extract(metadata, '$.dedup_phase'), 'complete') = 'complete'
+		ORDER BY created_at ASC, hash ASC`, token)
+	if err != nil {
+		return false, err
+	}
+	items, err := scanRowsToMaps(rows)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range items {
+		_, kept, err := s.episodeProjectFactParagraph(c, s.rowToDict(item))
+		if err != nil {
+			return false, err
+		}
+		if kept {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // GetLiveParagraphsBySource 获取指定 source 下所有 live paragraphs
 // 对齐 Python get_live_paragraphs_by_source；exclude_stale=True 时剔除引用了失效关系的段落
 func (s *Store) GetLiveParagraphsBySource(source string, excludeStale bool, conn *Conn) ([]map[string]any, error) {

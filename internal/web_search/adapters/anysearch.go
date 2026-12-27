@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const anySearchMaxResults = 10
-
 // AnySearchProvider 调用 AnySearch v1 Search / Extract API
 type AnySearchProvider struct {
 	baseURL string
@@ -48,9 +46,6 @@ func (a AnySearchProvider) endpoint(action string) string {
 }
 
 func (a AnySearchProvider) Search(ctx context.Context, query string, maxResults int) (*SearchResult, error) {
-	if maxResults > anySearchMaxResults {
-		return nil, NewError("AnySearch 的 max_results 不能超过 10")
-	}
 	data, err := a.post(ctx, a.endpoint("search"), map[string]any{
 		"query":       query,
 		"max_results": maxResults,

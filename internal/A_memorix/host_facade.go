@@ -48,6 +48,8 @@ func (s *AMemorixHostService) Search(ctx context.Context, req SearchRequest) (Se
 		"group_id":           req.GroupID,
 		"shared_chat_ids":    req.SharedChatIDs,
 		"use_explicit_scope": req.UseExplicitScope,
+		"purpose":            req.Purpose,
+		"installation_ids":   req.InstallationIDs,
 	}
 	result, err := s.Invoke(ctx, "search_memory", payload, nil)
 	if err != nil {

@@ -118,6 +118,10 @@ func (d Deps) invokeMemoryAdminTimeout(w http.ResponseWriter, r *http.Request, c
 	command, err := memruntime.ParseAdminCommand(component, args)
 	if err != nil {
 		var contractErr *memruntime.AdminContractError
+		if isMemoryStoreClosedError(err) {
+			writeAPIError(w, http.StatusServiceUnavailable, "长期记忆 metadata 数据库正在关闭或尚未就绪")
+			return false
+		}
 		if errors.As(err, &contractErr) {
 			writeJSON(w, http.StatusOK, contractErr.ToResponse())
 			return false
@@ -271,13 +275,30 @@ func mqCSV(raw string) []string {
 // errMemoryMetadataNotReady metadata 后端未接线；调用方应映射为 503，与其余 memory 路由一致
 var errMemoryMetadataNotReady = errors.New("长期记忆 metadata 数据库尚未就绪")
 
+func isMemoryStoreClosedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "closed database") ||
+		strings.Contains(msg, "database is closed") ||
+		strings.Contains(msg, "已关闭") ||
+		strings.Contains(msg, "正在停止") ||
+		strings.Contains(msg, "stopping") ||
+		strings.Contains(msg, "未连接数据库")
+}
+
 // queryMemoryRows 执行 metadata 查询；错误必须完整暴露
 func queryMemoryRows(sql string, params ...any) ([]map[string]any, error) {
 	store := memoryMetadataStore()
 	if store == nil {
 		return nil, errMemoryMetadataNotReady
 	}
-	return store.Query(sql, params...)
+	rows, err := store.Query(sql, params...)
+	if isMemoryStoreClosedError(err) {
+		return nil, fmt.Errorf("%w: %v", errMemoryMetadataNotReady, err)
+	}
+	return rows, err
 }
 
 // queryMemoryRowsOptional 用于可选表（表不存在时按空结果处理）

@@ -72,6 +72,9 @@ var (
 // DefaultTimeout 对齐 Python sqlite3.connect 的 timeout 默认值
 const DefaultTimeout = 30 * time.Second
 
+// DefaultCacheKiB SQLite 每个连接的默认页缓存预算（KiB）
+const DefaultCacheKiB = 64000
+
 const (
 	// maxOpenConns 每份连接句柄的物理连接上限；读写与后台任务可并行取用
 	maxOpenConns = 4
@@ -121,19 +124,22 @@ func (c *Conn) bumpWriteVersion(query string) {
 }
 
 func newConn(path string, timeout time.Duration) (*Conn, error) {
-	return newConnWithVersion(path, timeout, nil)
+	return newConnWithVersion(path, timeout, nil, DefaultCacheKiB)
 }
 
-func newConnWithVersion(path string, timeout time.Duration, writeVersion *atomic.Uint64) (*Conn, error) {
+func newConnWithVersion(path string, timeout time.Duration, writeVersion *atomic.Uint64, cacheKiB int) (*Conn, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
+	}
+	if cacheKiB <= 0 {
+		return nil, errors.New("SQLite 连接缓存必须为正数")
 	}
 	if writeVersion == nil {
 		writeVersion = writeVersionCounterForPath(path)
 	}
 	db, err := sqlite.Open(path,
 		fmt.Sprintf("busy_timeout(%d)", timeout.Milliseconds()),
-		"journal_mode(WAL)", "synchronous(NORMAL)", "cache_size(-2048)",
+		"journal_mode(WAL)", "synchronous(NORMAL)", fmt.Sprintf("cache_size(-%d)", cacheKiB),
 		"temp_store(MEMORY)", "foreign_keys(1)")
 	if err != nil {
 		return nil, err
@@ -373,6 +379,7 @@ func (c *Conn) Closed() bool {
 type Manager struct {
 	path         string
 	timeout      time.Duration
+	cacheKiB     int
 	writeVersion *atomic.Uint64
 
 	mu      sync.Mutex
@@ -389,9 +396,21 @@ func NewManager(path string, timeout time.Duration) *Manager {
 	return &Manager{
 		path:         path,
 		timeout:      timeout,
+		cacheKiB:     DefaultCacheKiB,
 		writeVersion: writeVersionCounterForPath(path),
 		conns:        make(map[*Conn]struct{}),
 	}
+}
+
+// SetCacheKiB 设置每个连接的 SQLite 页缓存预算（KiB）
+func (m *Manager) SetCacheKiB(cacheKiB int) error {
+	if cacheKiB <= 0 {
+		return errors.New("SQLite 连接缓存必须为正数")
+	}
+	m.mu.Lock()
+	m.cacheKiB = cacheKiB
+	m.mu.Unlock()
+	return nil
 }
 
 // WriteVersion 返回数据库当前写版本号
@@ -415,7 +434,7 @@ func (m *Manager) Conn() (*Conn, error) {
 	if m.primary != nil && !m.primary.Closed() {
 		return m.primary, nil
 	}
-	c, err := newConnWithVersion(m.path, m.timeout, m.writeVersion)
+	c, err := newConnWithVersion(m.path, m.timeout, m.writeVersion, m.cacheKiB)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +450,7 @@ func (m *Manager) NewConn() (*Conn, error) {
 	if m.closed {
 		return nil, ErrManagerClosed
 	}
-	c, err := newConnWithVersion(m.path, m.timeout, m.writeVersion)
+	c, err := newConnWithVersion(m.path, m.timeout, m.writeVersion, m.cacheKiB)
 	if err != nil {
 		return nil, err
 	}

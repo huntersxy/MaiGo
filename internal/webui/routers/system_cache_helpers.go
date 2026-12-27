@@ -594,6 +594,56 @@ type databaseCleanupRequest struct {
 	OlderThanDays *int     `json:"older_than_days"`
 }
 
+var cleanupCursorSources = map[string][]string{
+	"mai_messages":              {"messages"},
+	"statistics_message_hourly": {"messages"},
+	"tool_records":              {"tool_records"},
+	"statistics_tool_hourly":    {"tool_records"},
+	"llm_usage":                 {"model_usage", "usage_hourly_v1"},
+	"statistics_model_hourly":   {"model_usage"},
+	"statistics_usage_hourly":   {"usage_hourly_v1"},
+}
+
+var sourceCleanupCursorTables = map[string]bool{
+	"mai_messages": true,
+	"tool_records": true,
+	"llm_usage":    true,
+}
+
+func syncCleanupAggregationCursors(tx *sql.Tx, tableName string, hasCutoff bool) error {
+	cursorSources := cleanupCursorSources[tableName]
+	if len(cursorSources) == 0 {
+		return nil
+	}
+	if !hasCutoff {
+		for _, sourceName := range cursorSources {
+			if _, err := tx.Exec(
+				`UPDATE statistics_aggregation_cursors SET last_processed_id = 0, updated_at = CURRENT_TIMESTAMP WHERE source_name = ?`,
+				sourceName,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !sourceCleanupCursorTables[tableName] {
+		return nil
+	}
+	var maxID int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM ` + quoteSQLiteIdentifier(tableName)).Scan(&maxID); err != nil {
+		return err
+	}
+	for _, sourceName := range cursorSources {
+		if _, err := tx.Exec(
+			`UPDATE statistics_aggregation_cursors SET last_processed_id = MIN(last_processed_id, ?), updated_at = CURRENT_TIMESTAMP WHERE source_name = ?`,
+			maxID, sourceName,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (request databaseCleanupRequest) run(dbPath string, preview bool) (map[string]int64, error) {
 	invalid := map[string]struct{}{}
 	for _, name := range request.Tables {
@@ -634,6 +684,7 @@ func (request databaseCleanupRequest) run(dbPath string, preview bool) (map[stri
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	_, hasCursorsTable := existing["statistics_aggregation_cursors"]
 	counts := make(map[string]int64)
 	for _, tableName := range request.Tables {
 		if _, ok := existing[tableName]; !ok {
@@ -654,6 +705,9 @@ func (request databaseCleanupRequest) run(dbPath string, preview bool) (map[stri
 			result, err = tx.Exec(`DELETE`+query, args...)
 			if err == nil {
 				count, err = result.RowsAffected()
+			}
+			if err == nil && hasCursorsTable {
+				err = syncCleanupAggregationCursors(tx, tableName, len(args) != 0)
 			}
 		}
 		if err != nil {

@@ -457,6 +457,7 @@ func (s *VectorStore) Search(query []float32, k int, filterDeleted bool, allowed
 
 // SearchBatch 在单次磁盘扫描中批量检索多条查询向量，结果与逐条调用 Search 一致
 func (s *VectorStore) SearchBatch(queries [][]float32, k int, filterDeleted bool, allowedIDs []string) ([][]string, [][]float64, error) {
+	s.recordSearchPressure()
 	numQueries := len(queries)
 	if numQueries == 0 {
 		return [][]string{}, [][]float64{}, nil

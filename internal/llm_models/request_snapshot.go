@@ -546,6 +546,9 @@ func snapshotErrorPayload(err error) map[string]any {
 		}
 		if strings.TrimSpace(statusErr.Message) != "" {
 			payload["provider_message"] = statusErr.Message
+			if detail := FormatUpstreamErrorDetail(statusErr.Message, 4000); detail != "" {
+				payload["upstream_message"] = detail
+			}
 		}
 		if strings.TrimSpace(statusErr.Op) != "" {
 			payload["operation"] = statusErr.Op

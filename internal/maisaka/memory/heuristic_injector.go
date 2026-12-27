@@ -200,11 +200,26 @@ func (i *HeuristicMemoryInjector) BuildInjectionMessage(ctx context.Context, ses
 	}
 	state.LastRecallAt = now
 	state.MessageCountAtRecall = len(filtered)
-	state.LastReference = reference
-	if i.CacheTTLSeconds > 0 {
-		state.CacheExpiresAt = now + float64(i.CacheTTLSeconds)
-	} else {
+	// 人物证据会因消息修改或账号迁移而失效，跨轮复用需重新核验
+	hasVerifiedAttribution := false
+	for _, hit := range allowed {
+		if hit.Metadata != nil {
+			if verified, _ := hit.Metadata["attribution_verified"].(bool); verified {
+				hasVerifiedAttribution = true
+				break
+			}
+		}
+	}
+	if hasVerifiedAttribution {
+		state.LastReference = ""
 		state.CacheExpiresAt = 0
+	} else {
+		state.LastReference = reference
+		if i.CacheTTLSeconds > 0 {
+			state.CacheExpiresAt = now + float64(i.CacheTTLSeconds)
+		} else {
+			state.CacheExpiresAt = 0
+		}
 	}
 	return reference
 }
@@ -309,8 +324,12 @@ func (i *HeuristicMemoryInjector) hitAllowed(sessionID string, hit MemoryHit, re
 	if personID == "" && strings.HasPrefix(source, SourcePersonFactPrefix) {
 		personID = strings.TrimSpace(strings.TrimPrefix(source, SourcePersonFactPrefix))
 	}
+	if !allowsSilentRecall(source, metadata) {
+		return false
+	}
 	if hit.Type == "episode" {
-		return metadataString(metadata, "source") == SourceChatSummaryPrefix+sessionID
+		recorded, _ := metadata["summary_subjects_recorded"].(bool)
+		return recorded && source == SourceChatSummaryPrefix+sessionID
 	}
 	if sourceType == "person_fact" || strings.HasPrefix(source, SourcePersonFactPrefix) {
 		if personID == "" {
@@ -420,4 +439,18 @@ func firstMetadataString(metadata map[string]any, key string) string {
 		}
 	}
 	return ""
+}
+
+// allowsSilentRecall 静默召回仅允许来源明确的个人事实与聊天摘要
+func allowsSilentRecall(source string, metadata map[string]any) bool {
+	if metadata != nil {
+		if allowed, ok := metadata["allows_silent_recall"].(bool); ok {
+			return allowed
+		}
+	}
+	sourceType := metadataString(metadata, "source_type")
+	if sourceType == "knowledge" || sourceType == "knowledge_package" {
+		return false
+	}
+	return source != "" || sourceType != ""
 }

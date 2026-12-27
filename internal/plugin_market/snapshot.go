@@ -89,7 +89,7 @@ func (s *Service) loadSnapshot(ctx context.Context, forceRefresh bool) (*Catalog
 		}
 		items = append(items, item)
 	}
-	plugins, err := s.buildCatalog(ctx, items, index)
+	plugins, indexedIDs, err := s.buildCatalog(ctx, items, index)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (s *Service) loadSnapshot(ctx context.Context, forceRefresh bool) (*Catalog
 		"cache":      details.Cache,
 		"features":   MarketFeatures{Stats: true, Releases: true},
 	}
-	return &CatalogSnapshot{Meta: meta, Plugins: plugins}, nil
+	return &CatalogSnapshot{Meta: meta, Plugins: plugins, IndexedIDs: indexedIDs}, nil
 }
 
 // loadReleaseIndexWithSource 对齐 _git_releases
@@ -125,19 +125,21 @@ func hasUsableManifest(record map[string]any) bool {
 }
 
 // buildCatalog 对齐 service._catalog：合并索引、规范化条目并解析图标
-func (s *Service) buildCatalog(ctx context.Context, items []map[string]any, index *PluginReleaseIndex) ([]PluginCatalogItem, error) {
+func (s *Service) buildCatalog(ctx context.Context, items []map[string]any, index *PluginReleaseIndex) ([]PluginCatalogItem, map[string]bool, error) {
 	iconSource, err := s.downloadSource()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	records := newOrderedRecords()
 	for _, item := range items {
 		records.set(safeString(item["id"]), item)
 	}
 	entries := map[string]*PluginReleaseEntry{}
+	indexedIDs := map[string]bool{}
 	if index != nil {
 		for i := range index.Plugins {
 			entries[index.Plugins[i].ID] = &index.Plugins[i]
+			indexedIDs[index.Plugins[i].ID] = true
 		}
 		// Tag 中的有效清单也必须保留，不能因分支清单失效而丢失发布版本入口
 		for i := range index.Plugins {
@@ -214,7 +216,7 @@ func (s *Service) buildCatalog(ctx context.Context, items []map[string]any, inde
 		if icon != "" {
 			resolved, err := s.iconURL(icon, iconSource)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			plugin.Assets = map[string]string{"icon_64": resolved}
 		}
@@ -223,7 +225,7 @@ func (s *Service) buildCatalog(ctx context.Context, items []map[string]any, inde
 		plugin.UpdatedAt = optionalString(item["updated_at"])
 		plugins = append(plugins, plugin)
 	}
-	return plugins, nil
+	return plugins, indexedIDs, nil
 }
 
 func stringPointer(value string) *string {

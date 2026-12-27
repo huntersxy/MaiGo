@@ -33,6 +33,22 @@ func (*EmptyResponseError) llmRequestError() {}
 func (*ParseError) llmRequestError()         {}
 func (*NetworkError) llmRequestError()       {}
 func (*TaskTimeoutError) llmRequestError()   {}
+func (*RequestError) llmRequestError()       {}
+
+// RequestError 对齐 MaiBot LLMRequestError：不可重试的请求级错误
+type RequestError struct {
+	Message string
+	Err     error
+}
+
+func (e *RequestError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "模型请求失败"
+}
+
+func (e *RequestError) Unwrap() error { return e.Err }
 
 // HTTPStatusError 对齐 MaiBot RespNotOkException：Provider 返回非 2xx
 type HTTPStatusError struct {

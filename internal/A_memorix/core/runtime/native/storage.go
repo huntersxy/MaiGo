@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"MaiGo/internal/A_memorix/core/embedding"
 	imagememory "MaiGo/internal/A_memorix/core/image"
 	"MaiGo/internal/A_memorix/core/retrieval"
@@ -53,6 +55,12 @@ func (r *Runtime) createEmbeddingAdapter(params map[string]any) (any, error) {
 func (r *Runtime) openMetadataStore() error {
 	dir := filepath.Join(r.kernel.DataDir(), "metadata")
 	store := storage.NewStore(dir, "metadata.db")
+	compactCache := cfgInt(r.kernel.Config(), "embedding.paragraph_index_cache_mib", 0) > 0
+	if compactCache {
+		_ = store.SetCacheKiB(8192)
+	} else {
+		_ = store.SetCacheKiB(storage.DefaultCacheKiB)
+	}
 	if err := store.Connect(dir, true); err != nil {
 		return fmt.Errorf("打开元数据存储失败: %w", err)
 	}
@@ -71,13 +79,31 @@ func (r *Runtime) ensureGraphStore(matrixFormat string) error {
 		format = storage.SparseMatrixFormatCSC
 	}
 	dir := filepath.Join(r.kernel.DataDir(), "graph")
-	store := storage.NewGraphStore(format, dir)
+	retention := cfgInt(r.kernel.Config(), "storage.graph_snapshot_retention", storage.DefaultSnapshotRetention)
+	tmpMaxAgeHours := cfgInt(r.kernel.Config(), "storage.graph_snapshot_tmp_max_age_hours", storage.DefaultSnapshotTmpMaxAgeHours)
+	createStore := func() *storage.GraphStore {
+		s := storage.NewGraphStore(format, dir)
+		_ = s.SetSnapshotRetentionConfig(retention, tmpMaxAgeHours)
+		return s
+	}
+	store := createStore()
 	if store.HasData() {
 		if err := store.Load(dir); err != nil {
-			return fmt.Errorf("加载图存储失败: %w", err)
+			if storage.IsCorruptSnapshotError(err) {
+				backupDir := filepath.Join(filepath.Dir(dir), "graph.corrupt-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+				r.logger.Warning(fmt.Sprintf("[native] 图快照损坏，将隔离到 %s 并从元数据重建: %v", backupDir, err))
+				if renameErr := os.Rename(dir, backupDir); renameErr != nil {
+					return fmt.Errorf("隔离损坏图快照目录失败: %w", renameErr)
+				}
+				store = createStore()
+			} else {
+				return fmt.Errorf("加载图存储失败: %w", err)
+			}
+		} else {
+			r.logger.Info(fmt.Sprintf("[native] 图存储已加载: nodes=%d, edges=%d", store.NumNodes(), store.NumEdges()))
 		}
-		r.logger.Info(fmt.Sprintf("[native] 图存储已加载: nodes=%d, edges=%d", store.NumNodes(), store.NumEdges()))
 	}
+	store.CleanupStaleSnapshotTemps()
 	r.graphStore = store
 	r.kernel.SetGraphStore(store)
 	if r.base != nil {
@@ -198,10 +224,12 @@ func (r *Runtime) makeVectorStores(dimension int) error {
 	if err != nil {
 		return err
 	}
+	paragraph.SetCacheBudgetMiB(cfgInt(r.kernel.Config(), "embedding.paragraph_index_cache_mib", 0))
 	graphVector, err := makeStore(filepath.Join(root, "graph"))
 	if err != nil {
 		return err
 	}
+	graphVector.SetCacheBudgetMiB(cfgInt(r.kernel.Config(), "embedding.graph_index_cache_mib", 0))
 	r.vectorStore = main
 	r.paragraphVectorStore = paragraph
 	r.graphVectorStore = graphVector

@@ -367,24 +367,11 @@ func (s *ExpressionReviewStore) readEntriesSnapshot() ([]map[string]any, error) 
 		entries, meta, readErr = readReviewLogEntriesWithMeta(s.path)
 		return readErr
 	})
-	if err == nil {
-		s.setReviewLogCacheLocked(s.path, entries, meta)
-		return entries, nil
-	}
-	var corrupt *corruptedReviewLogError
-	if !errors.As(err, &corrupt) {
+	if err != nil {
 		return nil, err
 	}
-	// 共享读锁发现损坏需升级为独占锁，避免多个读者同时重建
-	err = s.withReviewLogLock(false, func() error {
-		var readErr error
-		entries, meta, readErr = s.readEntriesLocked()
-		return readErr
-	})
-	if err == nil {
-		s.setReviewLogCacheLocked(s.path, entries, meta)
-	}
-	return entries, err
+	s.setReviewLogCacheLocked(s.path, entries, meta)
+	return entries, nil
 }
 
 func (s *ExpressionReviewStore) ReadEntries() ([]map[string]any, error) {
@@ -395,16 +382,6 @@ func (s *ExpressionReviewStore) ReadEntries() ([]map[string]any, error) {
 	out := make([]map[string]any, len(entries))
 	copy(out, entries)
 	return out, nil
-}
-
-func (s *ExpressionReviewStore) resetCorruptedLog(path string, cause error) error {
-	if err := writeFileAtomic(path, []byte("[]"), 0o644); err != nil {
-		return err
-	}
-	zap.L().Warn("表达方式审核日志损坏，已删除并重建",
-		zap.String("path", path),
-		zap.Error(cause))
-	return nil
 }
 
 func (s *ExpressionReviewStore) appendEntry(entry map[string]any) (map[string]any, error) {
@@ -485,16 +462,7 @@ func (s *ExpressionReviewStore) appendEntries(entries []map[string]any) ([]map[s
 			}
 			return appendReviewLogJSON(temp, source, encoded)
 		})
-		var corrupt *corruptedReviewLogError
-		if errors.As(writeErr, &corrupt) {
-			if err := writeFileAtomic(s.path, encoded, 0o644); err != nil {
-				return err
-			}
-			createdFresh = true
-			zap.L().Warn("表达方式审核日志损坏，已删除并重建",
-				zap.String("path", s.path),
-				zap.Error(corrupt))
-		} else if writeErr != nil {
+		if writeErr != nil {
 			s.invalidateReviewLogCacheLocked()
 			return writeErr
 		}
@@ -777,31 +745,14 @@ func reviewLogDecodeError(err error) error {
 	return err
 }
 
-func (s *ExpressionReviewStore) readEntriesLocked() ([]map[string]any, reviewLogFileMeta, error) {
-	entries, meta, err := readReviewLogEntriesWithMeta(s.path)
-	if err == nil {
-		return entries, meta, nil
+func validateReviewEntry(entry map[string]any, location string) error {
+	if entry == nil {
+		return &corruptedReviewLogError{cause: fmt.Errorf("%s 应为 JSON 对象", location)}
 	}
-	var corrupt *corruptedReviewLogError
-	if !errors.As(err, &corrupt) {
-		return nil, reviewLogFileMeta{}, err
+	if _, err := parseReviewCreatedAt(entry["created_at"]); err != nil {
+		return &corruptedReviewLogError{cause: fmt.Errorf("%s 的 created_at 缺失或格式错误: %w", location, err)}
 	}
-	if resetErr := s.resetCorruptedLog(s.path, corrupt); resetErr != nil {
-		return nil, reviewLogFileMeta{}, resetErr
-	}
-	info, statErr := os.Stat(s.path)
-	if statErr != nil {
-		return []map[string]any{}, reviewLogFileMeta{tailOffset: -1, lastBrace: -1}, nil
-	}
-	return []map[string]any{}, reviewLogFileMeta{
-		exists:         true,
-		modTime:        info.ModTime(),
-		size:           info.Size(),
-		tailOffset:     info.Size() - 1,
-		lastBrace:      -1,
-		hasEntries:     false,
-		hasObjectsOnly: true,
-	}, nil
+	return nil
 }
 
 type corruptedReviewLogError struct {
@@ -841,50 +792,26 @@ func readReviewLogEntriesWithMeta(path string) ([]map[string]any, reviewLogFileM
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: io.EOF}
+		return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: fmt.Errorf("%s 审核日志为空: %w", path, io.EOF)}
 	}
 	if trimmed[0] != '[' {
 		var check any
 		if err := sonic.Unmarshal(trimmed, &check); err != nil {
-			return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: err}
+			return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: fmt.Errorf("%s 审核日志解析失败: %w", path, err)}
 		}
-		return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: fmt.Errorf("表达方式审核日志格式异常，应为 JSON 数组")}
+		return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: fmt.Errorf("%s 应为 JSON 数组", path)}
 	}
 	var out []map[string]any
 	hasObjectsOnly := true
-	if err := sonic.Unmarshal(trimmed, &out); err == nil {
-		if out == nil {
-			out = []map[string]any{}
-		}
-		hasNil := false
-		for _, item := range out {
-			if item == nil {
-				hasNil = true
-				break
-			}
-		}
-		if hasNil {
-			hasObjectsOnly = false
-			filtered := out[:0]
-			for _, item := range out {
-				if item != nil {
-					filtered = append(filtered, item)
-				}
-			}
-			out = filtered
-		}
-	} else {
-		var list []any
-		if err := sonic.Unmarshal(trimmed, &list); err != nil {
-			return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: err}
-		}
-		out = make([]map[string]any, 0, len(list))
-		for _, entry := range list {
-			if item, ok := entry.(map[string]any); ok {
-				out = append(out, item)
-			} else {
-				hasObjectsOnly = false
-			}
+	if err := sonic.Unmarshal(trimmed, &out); err != nil {
+		return nil, reviewLogFileMeta{}, &corruptedReviewLogError{cause: fmt.Errorf("%s 审核日志解析失败: %w", path, err)}
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	for index, item := range out {
+		if err := validateReviewEntry(item, fmt.Sprintf("%s 第 %d 项", path, index+1)); err != nil {
+			return nil, reviewLogFileMeta{}, err
 		}
 	}
 	tailOffset, lastBrace := findReviewLogTailOffsets(raw, len(out) > 0)
@@ -1019,17 +946,21 @@ func (s *ExpressionReviewStore) AppendManualRescueLog(reviewLogID string, expres
 	return s.appendEntry(entry)
 }
 
-func parseReviewCreatedAt(value any) time.Time {
+func parseReviewCreatedAt(value any) (time.Time, error) {
 	text, ok := value.(string)
-	if !ok || strings.TrimSpace(text) == "" {
-		return time.Unix(0, 0)
+	if !ok {
+		return time.Time{}, fmt.Errorf("created_at 必须是字符串")
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999-07:00"} {
-		if parsed, err := time.Parse(layout, text); err == nil {
-			return parsed
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return time.Time{}, fmt.Errorf("created_at 不能为空")
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999-07:00", "2006-01-02T15:04:05"} {
+		if parsed, err := time.ParseInLocation(layout, trimmed, time.Local); err == nil {
+			return parsed, nil
 		}
 	}
-	return time.Unix(0, 0)
+	return time.Time{}, fmt.Errorf("无法解析时间 %q", trimmed)
 }
 
 type timedReviewEntry struct {
@@ -1038,22 +969,25 @@ type timedReviewEntry struct {
 	createdAt time.Time
 }
 
-func rescueByReviewID(entries []map[string]any) map[string]map[string]any {
+func rescueByReviewID(entries []map[string]any) (map[string]map[string]any, error) {
 	out := map[string]map[string]any{}
 	latestAt := map[string]time.Time{}
-	for _, entry := range entries {
+	for index, entry := range entries {
 		event, _ := entry["event"].(string)
 		reviewLogID := strings.TrimSpace(stringAny(entry["review_log_id"]))
 		if event != ReviewEventManualRescue || reviewLogID == "" {
 			continue
 		}
-		createdAt := parseReviewCreatedAt(entry["created_at"])
+		createdAt, err := parseReviewCreatedAt(entry["created_at"])
+		if err != nil {
+			return nil, fmt.Errorf("审核日志第 %d 项的 created_at 缺失或格式错误: %w", index+1, err)
+		}
 		if prev, exists := latestAt[reviewLogID]; !exists || createdAt.After(prev) {
 			out[reviewLogID] = entry
 			latestAt[reviewLogID] = createdAt
 		}
 	}
-	return out
+	return out, nil
 }
 
 func withRescueState(entry, rescue map[string]any) map[string]any {
@@ -1078,11 +1012,14 @@ func (s *ExpressionReviewStore) GetRecentAIReviewLogs(limit int, passed *bool, s
 	if err != nil {
 		return nil, err
 	}
-	rescues := rescueByReviewID(entries)
+	rescues, err := rescueByReviewID(entries)
+	if err != nil {
+		return nil, err
+	}
 	normalizedSessionID := strings.TrimSpace(sessionID)
 
 	reviews := make([]timedReviewEntry, 0, len(entries))
-	for _, entry := range entries {
+	for index, entry := range entries {
 		if !reviewLogEntryIsAI(entry) {
 			continue
 		}
@@ -1099,10 +1036,14 @@ func (s *ExpressionReviewStore) GetRecentAIReviewLogs(limit int, passed *bool, s
 		if normalizedSessionID != "" && strings.TrimSpace(stringAny(entry["session_id"])) != normalizedSessionID {
 			continue
 		}
+		createdAt, err := parseReviewCreatedAt(entry["created_at"])
+		if err != nil {
+			return nil, fmt.Errorf("审核日志第 %d 项的 created_at 缺失或格式错误: %w", index+1, err)
+		}
 		reviews = append(reviews, timedReviewEntry{
 			entry:     entry,
 			id:        id,
-			createdAt: parseReviewCreatedAt(entry["created_at"]),
+			createdAt: createdAt,
 		})
 	}
 
@@ -1132,7 +1073,10 @@ func (s *ExpressionReviewStore) GetAIReviewLog(reviewLogID string) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	rescues := rescueByReviewID(entries)
+	rescues, err := rescueByReviewID(entries)
+	if err != nil {
+		return nil, err
+	}
 	for _, entry := range entries {
 		if !reviewLogEntryIsAI(entry) {
 			continue

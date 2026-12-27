@@ -22,42 +22,7 @@ import (
 	memory "MaiGo/internal/common/database"
 )
 
-// 表归属须显式声明，新增聊天流数据表时不得静默漏迁
-var ChatMigrationScopes = map[string]string{
-	"mai_messages":            "session_id",
-	"tool_records":            "session_id",
-	"llm_usage":               "session_id",
-	"maisaka_monitor_events":  "session_id",
-	"expressions":             "session_id",
-	"file_bindings":           "session_id",
-	"statistics_usage_hourly": "session_id",
-	"high_frequency_terms":    "chat_id",
-	"sharing_group_members":   "session_id",
-	"maisaka_reply_effects":   "session_id",
-	"learned_commands":        "session_id",
-}
-
-// ChatMigrationExcluded 消息小时统计等实例级表不属于聊天流副本
-var ChatMigrationExcluded = map[string]struct{}{
-	"chat_sessions": {}, "webui_help_turns": {}, "statistics_message_hourly": {},
-}
-
-// ChatMigrationLabels 迁移计数展示名
-var ChatMigrationLabels = map[string]string{
-	"mai_messages":              "聊天消息",
-	"tool_records":              "工具调用",
-	"llm_usage":                 "模型用量",
-	"maisaka_monitor_events":    "观察记录",
-	"expressions":               "表达",
-	"file_bindings":             "附件绑定",
-	"statistics_message_hourly": "消息统计",
-	"statistics_usage_hourly":   "用量统计",
-	"high_frequency_terms":      "词频",
-	"sharing_group_members":     "相通组成员关系",
-	"jargons":                   "黑话",
-	"maisaka_reply_effects":     "回复评估记录",
-	"learned_commands":          "学习的命令",
-}
+// 聊天迁移表归属、排除列表与展示名统一定义在 chat_data_scopes.go
 
 // MigrationStore 主数据库迁移存储
 type MigrationStore struct {
@@ -391,7 +356,7 @@ func (s *MigrationStore) snapshotWithDB(ctx context.Context, db *gorm.DB, source
 		}
 	}
 	tables["jargons"] = jargons
-	ledger, err := migrationRows(ctx, db, "SELECT * FROM chat_migration_copies")
+	ledger, err := migrationRows(ctx, db, "SELECT * FROM chat_migration_copies WHERE target IN (?, ?)", source, target)
 	if err != nil {
 		return nil, err
 	}
@@ -610,6 +575,15 @@ func (s *MigrationStore) Origin(data map[string]any, name string, row map[string
 
 // AlreadyCopied 判断来源记录是否已有目标副本或用户保留决定
 func (s *MigrationStore) AlreadyCopied(data map[string]any, name string, row map[string]any, source, target string) bool {
+	if name == "sharing_group_members" {
+		groupID := fmt.Sprint(row["group_id"])
+		for _, item := range s.SourceRows(data, name, target) {
+			if fmt.Sprint(item["group_id"]) == groupID {
+				return true
+			}
+		}
+		return false
+	}
 	if name == "jargons" {
 		mapping, ok := migrationSessionDict(row)
 		isGlobal := migrationBool(row["is_global"])
@@ -727,8 +701,18 @@ func (s *MigrationStore) Apply(ctx context.Context, jobID, expected string, deci
 					continue
 				}
 				if choice == "source" {
-					if err := tx.Exec("DELETE FROM sharing_group_members WHERE session_id = ?", target).Error; err != nil {
-						return err
+					sourceGroupIDs := map[string]struct{}{}
+					for _, srcRow := range s.SourceRows(data, name, source) {
+						sourceGroupIDs[fmt.Sprint(srcRow["group_id"])] = struct{}{}
+					}
+					for _, tgtRow := range s.SourceRows(data, name, target) {
+						groupID := fmt.Sprint(tgtRow["group_id"])
+						if _, keep := sourceGroupIDs[groupID]; keep {
+							continue
+						}
+						if err := tx.Exec("DELETE FROM sharing_group_members WHERE session_id = ? AND group_id = ?", target, groupID).Error; err != nil {
+							return err
+						}
 					}
 				}
 			}

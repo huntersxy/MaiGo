@@ -196,16 +196,50 @@ type ToolInvocation struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
+// ToolIdentity 标识工具的唯一来源，避免重名替换后跨来源误调用
+type ToolIdentity struct {
+	Provider     string
+	OriginalName string
+	PluginID     string
+	ServerName   string
+}
+
+// Identity 返回工具声明的来源标识
+func (spec ToolSpec) Identity() ToolIdentity {
+	provider := firstNonEmpty(metadataText(spec.Metadata, "registry_provider_name"), spec.ProviderName)
+	original := firstNonEmpty(metadataText(spec.Metadata, "registry_original_name"), spec.Name)
+	return ToolIdentity{
+		Provider:     provider,
+		OriginalName: original,
+		PluginID:     metadataText(spec.Metadata, "plugin_id"),
+		ServerName:   metadataText(spec.Metadata, "server_name"),
+	}
+}
+
 // ToolExecutionContext 统一工具执行上下文
 type ToolExecutionContext struct {
-	SessionID   string         `json:"session_id,omitempty"`
-	StreamID    string         `json:"stream_id,omitempty"`
-	Reasoning   string         `json:"reasoning,omitempty"`
-	IsGroupChat *bool          `json:"is_group_chat,omitempty"`
-	GroupID     string         `json:"group_id,omitempty"`
-	UserID      string         `json:"user_id,omitempty"`
-	Platform    string         `json:"platform,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
+	SessionID    string              `json:"session_id,omitempty"`
+	StreamID     string              `json:"stream_id,omitempty"`
+	Reasoning    string              `json:"reasoning,omitempty"`
+	IsGroupChat  *bool               `json:"is_group_chat,omitempty"`
+	GroupID      string              `json:"group_id,omitempty"`
+	UserID       string              `json:"user_id,omitempty"`
+	Platform     string              `json:"platform,omitempty"`
+	Metadata     map[string]any      `json:"metadata,omitempty"`
+	IsFocus      bool                `json:"-"`
+	PlannedTools map[string]ToolSpec `json:"-"`
+}
+
+// MatchesPlannedTool 检查执行时命中的工具是否仍与规划期快照一致
+func (ctx *ToolExecutionContext) MatchesPlannedTool(spec ToolSpec, callName string) bool {
+	if ctx == nil || ctx.PlannedTools == nil {
+		return true
+	}
+	planned, ok := ctx.PlannedTools[callName]
+	if !ok {
+		return false
+	}
+	return planned.Identity() == spec.Identity()
 }
 
 // ToolAvailabilityContext 工具暴露可用性判断上下文
@@ -216,6 +250,7 @@ type ToolAvailabilityContext struct {
 	GroupID     string `json:"group_id,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
 	Platform    string `json:"platform,omitempty"`
+	IsFocus     bool   `json:"-"`
 }
 
 // AvailabilityContext 从执行上下文派生可用性上下文
@@ -230,6 +265,7 @@ func (ctx *ToolExecutionContext) AvailabilityContext() *ToolAvailabilityContext 
 		GroupID:     ctx.GroupID,
 		UserID:      ctx.UserID,
 		Platform:    ctx.Platform,
+		IsFocus:     ctx.IsFocus,
 	}
 }
 

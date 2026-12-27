@@ -41,6 +41,8 @@ const (
 	DefaultFindPathsMaxPaths      = 5
 	DefaultFindPathsMaxExpansions = 20000
 	DefaultSynonymThreshold       = 0.85
+	DefaultSnapshotRetention      = 2
+	DefaultSnapshotTmpMaxAgeHours = 24
 	graphSchemaVersion            = 1
 )
 
@@ -87,8 +89,10 @@ type edgeKey struct {
 // GraphStore 稀疏有向图存储
 // 节点与边为单一写者模型，不额外加锁（对齐 Python 侧未实际使用的 asyncio.Lock）
 type GraphStore struct {
-	matrixFormat SparseMatrixFormat
-	dataDir      string
+	matrixFormat             SparseMatrixFormat
+	dataDir                  string
+	snapshotRetention        int
+	snapshotTmpMaxAgeHours   int
 
 	nodes     []string
 	nodeToIdx map[string]int
@@ -122,15 +126,43 @@ type GraphStore struct {
 // NewGraphStore 创建图存储，matrixFormat 非法时回退为 CSR
 func NewGraphStore(matrixFormat SparseMatrixFormat, dataDir string) *GraphStore {
 	return &GraphStore{
-		matrixFormat:     normalizeMatrixFormat(matrixFormat),
-		dataDir:          dataDir,
-		nodes:            []string{},
-		nodeToIdx:        map[string]int{},
-		nodeAttrs:        map[string]map[string]any{},
-		modificationMode: GraphModificationModeBatch,
-		adjacencyDirty:   true,
-		edgeHashMap:      edgeHashIndex{},
+		matrixFormat:           normalizeMatrixFormat(matrixFormat),
+		dataDir:                dataDir,
+		snapshotRetention:      DefaultSnapshotRetention,
+		snapshotTmpMaxAgeHours: DefaultSnapshotTmpMaxAgeHours,
+		nodes:                  []string{},
+		nodeToIdx:              map[string]int{},
+		nodeAttrs:              map[string]map[string]any{},
+		modificationMode:       GraphModificationModeBatch,
+		adjacencyDirty:         true,
+		edgeHashMap:            edgeHashIndex{},
 	}
+}
+
+// SetSnapshotRetentionConfig 设置快照保留数量和临时快照过期小时数，二者均须 >= 1
+func (g *GraphStore) SetSnapshotRetentionConfig(retention int, tmpMaxAgeHours int) error {
+	if retention < 1 || tmpMaxAgeHours < 1 {
+		return fmt.Errorf("图快照保留数和临时快照过期小时数必须为正数")
+	}
+	g.snapshotRetention = retention
+	g.snapshotTmpMaxAgeHours = tmpMaxAgeHours
+	return nil
+}
+
+// SnapshotRetention 返回快照保留数量
+func (g *GraphStore) SnapshotRetention() int {
+	if g.snapshotRetention < 1 {
+		return DefaultSnapshotRetention
+	}
+	return g.snapshotRetention
+}
+
+// SnapshotTmpMaxAgeHours 返回临时快照过期小时数
+func (g *GraphStore) SnapshotTmpMaxAgeHours() int {
+	if g.snapshotTmpMaxAgeHours < 1 {
+		return DefaultSnapshotTmpMaxAgeHours
+	}
+	return g.snapshotTmpMaxAgeHours
 }
 
 // MatrixFormat 返回当前稀疏矩阵格式

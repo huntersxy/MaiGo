@@ -7,7 +7,6 @@ func mountModelsRoutes(mr chi.Router, d Deps) {
 	mr.Get("/client-types", d.handleModelsClientTypes)
 	mr.Get("/list", d.handleModelsList)
 	mr.Get("/list-by-url", d.handleModelsListByURL)
-	mr.Get("/test-connection", d.handleModelsTestConnection)
 	mr.Post("/test-connection-by-name", d.handleModelsTestConnectionByName)
 	mr.Post("/test-model", d.handleModelsTestModel)
 	mr.Post("/preview-speech", d.handleModelsPreviewSpeech)

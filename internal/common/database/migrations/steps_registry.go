@@ -50,4 +50,5 @@ var migrationSteps = []migrationStep{
 	{61, "jargon_pending", "区分待推断词条与已判定的非黑话", migrateV61},
 	{62, "jargon_scopes", "建立黑话作用域、学习证据与版本迁移结构", migrateV62},
 	{63, "jargon_scope_inheritance", "按相通组规则继承黑话释义与证据", migrateV63},
+	{64, "images_file_missing_since", "记录表情原件确认缺失时间", migrateV64},
 }

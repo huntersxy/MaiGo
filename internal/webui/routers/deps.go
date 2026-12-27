@@ -76,9 +76,6 @@ type Deps struct {
 	// mediaMetadata 是测试可注入的监控媒体只读存储；为空时从 Memory 的 images 表查询
 	mediaMetadata monitorMediaStore
 
-	// statisticsSummary 是测试可注入的统计摘要加载器；为空时走 stats.GetStatisticsSummary
-	statisticsSummary statisticsSummaryFunc
-
 	// textLearningExtract 是测试可注入的长文学习服务；为空时走 learners.ExtractTextCandidates
 	textLearningExtract textLearningExtractFunc
 

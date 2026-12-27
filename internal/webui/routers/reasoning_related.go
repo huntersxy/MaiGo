@@ -4,7 +4,6 @@ package webuiapi
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -46,28 +45,8 @@ func isNumericReasoningStem(stem string) bool {
 	return true
 }
 
-// handleReasoningRelatedRecords 读取同轮次的小型关联索引；旧记录沿用工具调用关联
-func (d Deps) handleReasoningRelatedRecords(w http.ResponseWriter, r *http.Request) {
-	if !d.requireAuth(w, r) {
-		return
-	}
-	root, ok := d.reasoningPromptLogRoot()
-	if !ok {
-		writeInstanceDirMissing(w, "reasoning-process")
-		return
-	}
-	session := strings.TrimSpace(r.URL.Query().Get("session"))
-	stage := strings.TrimSpace(r.URL.Query().Get("stage"))
-	stem := strings.TrimSpace(r.URL.Query().Get("stem"))
-	if !isSafeReasoningName(session) || !isSafeReasoningName(stage) || !isNumericReasoningStem(stem) {
-		writeReasoningFailure(w, http.StatusBadRequest, "推理记录标识不合法")
-		return
-	}
-	payload, ok := loadReasoningJSONPayload(filepath.Join(root, stage, session, stem+".json"))
-	if !ok {
-		writeReasoningFailure(w, http.StatusBadRequest, "推理记录标识不合法")
-		return
-	}
+// collectRelatedReasoningRecords 读取同轮次的小型关联索引；旧记录沿用工具调用关联
+func collectRelatedReasoningRecords(root, session, stage, stem string, payload map[string]any) ([]map[string]any, error) {
 	records := []display.ReasoningStep{{Stage: stage, Session: session, Stem: stem}}
 	metadata, _ := payload["metadata"].(map[string]any)
 	traceID, _ := metadata["reasoning_trace_id"].(string)
@@ -105,7 +84,7 @@ func (d Deps) handleReasoningRelatedRecords(w http.ResponseWriter, r *http.Reque
 	for _, step := range ordered {
 		items = append(items, reasoningToolCallRecord("", step.Stage, step.Session, step.Stem))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": items})
+	return items, nil
 }
 
 // parseReasoningSourceURI 解析记录中保存的 Planner 预览地址

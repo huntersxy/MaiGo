@@ -20,10 +20,13 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/schema"
 	einoopenai "github.com/cloudwego/eino/schema/openai"
 	openaisdk "github.com/openai/openai-go/v3"
+
+	"MaiGo/internal/llm_models/contract"
 )
 
 const (
@@ -108,19 +111,36 @@ func wrapResponsesStreamErrors(ctx context.Context, reader *schema.StreamReader[
 	if reader == nil {
 		return nil
 	}
+	started := time.Now()
+	recorder := snapshotAttemptRecorderFromContext(ctx)
 	var lastStatus einoopenai.ResponseStatus
 	var lastError *einoopenai.ResponseError
 	var lastIncomplete string
+	hasFunctionCall := false
 	return schema.StreamReaderWithConvert(reader, func(message *schema.AgenticMessage) (*schema.AgenticMessage, error) {
-		if message != nil && message.ResponseMeta != nil && message.ResponseMeta.OpenAIExtension != nil {
-			extension := message.ResponseMeta.OpenAIExtension
-			if extension.Status != "" {
-				lastStatus = extension.Status
+		if message != nil {
+			for _, block := range message.ContentBlocks {
+				if block != nil && block.FunctionToolCall != nil {
+					hasFunctionCall = true
+					break
+				}
 			}
-			lastError = extension.Error
-			lastIncomplete = ""
-			if extension.IncompleteDetails != nil {
-				lastIncomplete = strings.TrimSpace(extension.IncompleteDetails.Reason)
+			if message.ResponseMeta != nil {
+				if recorder != nil && message.ResponseMeta.TokenUsage != nil {
+					details, _ := message.ResponseMeta.Extension.(*contract.TokenUsageDetails)
+					recorder.SetReportedUsage(started, message.ResponseMeta.TokenUsage, details)
+				}
+				if message.ResponseMeta.OpenAIExtension != nil {
+					extension := message.ResponseMeta.OpenAIExtension
+					if extension.Status != "" {
+						lastStatus = extension.Status
+					}
+					lastError = extension.Error
+					lastIncomplete = ""
+					if extension.IncompleteDetails != nil {
+						lastIncomplete = strings.TrimSpace(extension.IncompleteDetails.Reason)
+					}
+				}
 			}
 		}
 		return message, nil
@@ -131,7 +151,13 @@ func wrapResponsesStreamErrors(ctx context.Context, reader *schema.StreamReader[
 		if abortErr := abortErrorFromContext(ctx); abortErr != nil {
 			return nil, abortErr
 		}
-		return nil, responsesStreamEndError(lastStatus, lastError, lastIncomplete)
+		if err := responsesStreamEndError(lastStatus, lastError, lastIncomplete); err != nil {
+			return nil, err
+		}
+		if hasFunctionCall && lastStatus != einoopenai.ResponseStatusCompleted {
+			return nil, &ParseError{Message: fmt.Sprintf("Responses 工具调用未完整结束，status=%s", lastStatus)}
+		}
+		return nil, io.EOF
 	}))
 }
 
@@ -140,7 +166,7 @@ func responsesStreamEndError(status einoopenai.ResponseStatus, responseErr *eino
 	switch status {
 	case einoopenai.ResponseStatusCompleted:
 		return io.EOF
-	case einoopenai.ResponseStatusFailed:
+	case einoopenai.ResponseStatusFailed, einoopenai.ResponseStatusCancelled:
 		detail := strings.TrimSpace(incompleteReason)
 		if responseErr != nil {
 			code := strings.TrimSpace(string(responseErr.Code))
@@ -155,9 +181,9 @@ func responsesStreamEndError(status einoopenai.ResponseStatus, responseErr *eino
 			}
 		}
 		if detail == "" {
-			return &ParseError{Message: "Responses 流式请求未完整完成: status=failed"}
+			return &ParseError{Message: fmt.Sprintf("Responses 流式请求未完整完成: status=%s", status)}
 		}
-		return &ParseError{Message: "Responses 流式请求未完整完成: status=failed " + detail}
+		return &ParseError{Message: fmt.Sprintf("Responses 流式请求未完整完成: status=%s %s", status, detail)}
 	case einoopenai.ResponseStatusIncomplete:
 		if incompleteReason == "" {
 			return &ParseError{Message: "Responses 流式请求未完整完成: status=incomplete"}

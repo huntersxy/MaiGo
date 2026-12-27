@@ -14,10 +14,19 @@ import (
 
 // AddParagraph 添加段落，对齐 Python add_paragraph
 func (s *Store) AddParagraph(content string, vectorIndex *int, source string, metadata map[string]any, knowledgeType string, timeMeta map[string]any) (string, error) {
+	return s.AddParagraphWithHash(content, vectorIndex, source, metadata, knowledgeType, timeMeta, "")
+}
+
+// AddParagraphWithHash 添加段落，支持显式指定 paragraphHash 覆盖内容哈希
+func (s *Store) AddParagraphWithHash(content string, vectorIndex *int, source string, metadata map[string]any, knowledgeType string, timeMeta map[string]any, paragraphHash string) (string, error) {
 	contentNormalized := utils.NormalizeText(content)
-	hashValue, err := utils.ComputeHash(contentNormalized)
-	if err != nil {
-		return "", err
+	hashValue := strings.TrimSpace(paragraphHash)
+	if hashValue == "" {
+		var err error
+		hashValue, err = utils.ComputeHash(contentNormalized)
+		if err != nil {
+			return "", err
+		}
 	}
 	resolvedType, err := ValidateStoredKnowledgeType(knowledgeType)
 	if err != nil {

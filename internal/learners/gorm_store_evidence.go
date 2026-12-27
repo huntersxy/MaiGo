@@ -9,9 +9,8 @@ import (
 	"MaiGo/internal/common/database"
 )
 
-// LoadJargonEvidenceMessage 按 platform+message_id 读取证据消息正文
-// 对齐 _load_evidence_contexts：只取学习用顶层文字，空正文视为不可用
-func (s *GORMStore) LoadJargonEvidenceMessage(ctx context.Context, platform, messageID string) (string, bool) {
+// LoadJargonEvidenceMessage 按 platform+message_id 读取证据消息正文，跨来源重号时按歧义处理
+func (s *GORMStore) LoadJargonEvidenceMessage(ctx context.Context, platform, messageID string, sources []string) (string, bool) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
 		return "", false
@@ -21,18 +20,18 @@ func (s *GORMStore) LoadJargonEvidenceMessage(ctx context.Context, platform, mes
 		return "", false
 	}
 	platforms := evidencePlatformAliases(platform)
-	var row memory.MessageLog
 	query := s.db.WithContext(ctx).Where("message_id = ?", numericID)
 	if len(platforms) > 0 {
 		query = query.Where("platform IN ?", platforms)
 	}
-	if err := query.Order("id DESC").First(&row).Error; err != nil {
+	if len(sources) > 0 {
+		query = query.Where("session_id IN ?", sources)
+	}
+	var rows []memory.MessageLog
+	if err := query.Limit(2).Find(&rows).Error; err != nil || len(rows) != 1 {
 		return "", false
 	}
-	text := strings.TrimSpace(row.ProcessedPlainText)
-	if text == "" {
-		text = strings.TrimSpace(row.ProcessedPlainText)
-	}
+	text := strings.TrimSpace(rows[0].ProcessedPlainText)
 	// 空正文仍表示消息存在；调用方据此只跳过该引用，保留同组其他有效消息
 	return text, true
 }

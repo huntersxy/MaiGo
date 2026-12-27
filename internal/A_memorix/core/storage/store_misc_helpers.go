@@ -5,7 +5,6 @@ package storage
 import (
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -153,7 +152,11 @@ func (s *Store) miscDetachFactEvidenceForParagraphs(paragraphHashes []string, re
 	if detachedAt != nil {
 		now = *detachedAt
 	}
-	removedSupport := make(map[string][]string)
+	type evidenceIdentity struct {
+		evidenceID   string
+		evidenceType string
+	}
+	removedSupport := make(map[string]evidenceIdentity)
 	supportOrder := make([]string, 0, len(evidence))
 	for _, item := range evidence {
 		claimID := strings.TrimSpace(stringFromRow(item, "claim_id"))
@@ -167,10 +170,14 @@ func (s *Store) miscDetachFactEvidenceForParagraphs(paragraphHashes []string, re
 			return 0, nil, err
 		}
 		if stance == "support" {
-			if _, ok := removedSupport[claimID]; !ok {
+			ident := evidenceIdentity{evidenceID: evidenceID, evidenceType: evidenceType}
+			prev, ok := removedSupport[claimID]
+			if !ok {
 				supportOrder = append(supportOrder, claimID)
+				removedSupport[claimID] = ident
+			} else if ident.evidenceID < prev.evidenceID || (ident.evidenceID == prev.evidenceID && ident.evidenceType < prev.evidenceType) {
+				removedSupport[claimID] = ident
 			}
-			removedSupport[claimID] = append(removedSupport[claimID], evidenceID)
 		}
 	}
 
@@ -207,14 +214,9 @@ func (s *Store) miscDetachFactEvidenceForParagraphs(paragraphHashes []string, re
 			`, now, now, claimID); err != nil {
 			return 0, nil, err
 		}
-		removedIDs := append([]string(nil), removedSupport[claimID]...)
-		sort.Strings(removedIDs)
-		evidenceID := ""
-		if len(removedIDs) > 0 {
-			evidenceID = removedIDs[0]
-		}
+		ident := removedSupport[claimID]
 		claimToken := claimID
-		if _, err := factAppendTransition(c, &claimToken, nil, "detach_evidence", reason, "paragraph", evidenceID, now); err != nil {
+		if _, err := factAppendTransition(c, &claimToken, nil, "detach_evidence", reason, ident.evidenceType, ident.evidenceID, now); err != nil {
 			return 0, nil, err
 		}
 		if scopeType.String == "person" && scopeID.String != "" {

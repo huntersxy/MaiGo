@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/cloudwego/eino/schema"
 )
 
 const chatCompletionsAudioTranscriptionPath = "/chat/completions"
@@ -176,31 +177,32 @@ func (t *openAIAudioTranscriber) transcribeViaChatCompletions(
 	if err != nil {
 		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, providerRequest, err)
 	}
-	text, err := parseChatCompletionsTranscriptionResponse(raw)
+	text, usage, err := parseChatCompletionsTranscriptionResponse(raw)
 	if err != nil {
 		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, providerRequest, err)
 	}
-	return AudioTranscriptionResult{Text: text, Raw: raw}, nil
+	return AudioTranscriptionResult{Text: text, Usage: usage, Raw: raw}, nil
 }
 
-// parseChatCompletionsTranscriptionResponse 读取 choices[0].message.content 文本
-func parseChatCompletionsTranscriptionResponse(raw []byte) (string, error) {
+// parseChatCompletionsTranscriptionResponse 读取 choices[0].message.content 文本与用量
+func parseChatCompletionsTranscriptionResponse(raw []byte) (string, *schema.TokenUsage, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return "", &ParseError{Message: "Chat Completions 转写响应不是 JSON 对象", Err: err}
+		return "", nil, &ParseError{Message: "Chat Completions 转写响应不是 JSON 对象", Err: err}
 	}
+	usage := extractTranscriptionUsage(payload)
 	choices, _ := payload["choices"].([]any)
 	if len(choices) == 0 {
-		return "", &ParseError{Message: "Chat Completions 转写响应缺少 choices"}
+		return "", usage, &ParseError{Message: "Chat Completions 转写响应缺少 choices"}
 	}
 	first, _ := choices[0].(map[string]any)
 	message, _ := first["message"].(map[string]any)
 	switch content := message["content"].(type) {
 	case string:
 		if strings.TrimSpace(content) == "" {
-			return "", &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
+			return "", usage, &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
 		}
-		return content, nil
+		return content, usage, nil
 	case []any:
 		var builder strings.Builder
 		for _, item := range content {
@@ -210,10 +212,10 @@ func parseChatCompletionsTranscriptionResponse(raw []byte) (string, error) {
 			}
 		}
 		if strings.TrimSpace(builder.String()) == "" {
-			return "", &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
+			return "", usage, &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
 		}
-		return builder.String(), nil
+		return builder.String(), usage, nil
 	default:
-		return "", &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
+		return "", usage, &ParseError{Message: "Chat Completions 转写响应缺少文本内容"}
 	}
 }

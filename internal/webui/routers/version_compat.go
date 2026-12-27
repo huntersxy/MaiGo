@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	// requiredWebUIVersion 对齐 MaiBot 1.4.0 pyproject.toml:32 "maibot-dashboard==1.10.0"
+	// requiredWebUIVersion 对齐 MaiBot pyproject.toml 的 maibot-dashboard 版本
 	requiredWebUIVersion = appversion.RequiredWebUIVersion
-	// fallbackMainProgramVersion 是 Python read_project_version 在 pyproject.toml:7 读取的目标基线版本
-	// 唯一定义在 internal/version.Baseline，Dockerfile:35 可通过 -X MaiGo/internal/version.Build=<version> 覆盖真实构建版本
+	// fallbackMainProgramVersion 是 MaiBot 基线版本
 	fallbackMainProgramVersion = appversion.Baseline
 
 	webUICompatibilityCompatible          = "compatible"

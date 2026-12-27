@@ -189,6 +189,15 @@ func (d Deps) handleEmojiUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	rawMap := map[string]any{}
+	bodyBytes, readErr := httputil.ReadJSONBody(w, r)
+	if !readErr {
+		return
+	}
+	if len(bodyBytes) == 0 || sonic.Unmarshal(bodyBytes, &rawMap) != nil {
+		writeValidationError(w, "请求格式错误")
+		return
+	}
 	var body struct {
 		Description  *string `json:"description"`
 		IsRegistered *bool   `json:"is_registered"`
@@ -196,15 +205,40 @@ func (d Deps) handleEmojiUpdate(w http.ResponseWriter, r *http.Request) {
 		IsLocked     *bool   `json:"is_locked"`
 		Emotion      *string `json:"emotion"`
 	}
-	if err := sonic.ConfigDefault.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := sonic.Unmarshal(bodyBytes, &body); err != nil {
 		writeValidationError(w, "请求格式错误")
 		return
+	}
+	if len(rawMap) == 0 {
+		httputil.WriteAPIError(w, http.StatusBadRequest, "未提供任何需要更新的字段")
+		return
+	}
+	if val, exists := rawMap["is_registered"]; exists && val == nil {
+		httputil.WriteAPIError(w, http.StatusBadRequest, "注册状态不能为空")
+		return
+	}
+	if val, exists := rawMap["is_banned"]; exists && val == nil {
+		httputil.WriteAPIError(w, http.StatusBadRequest, "禁用状态不能为空")
+		return
+	}
+	isRegistered := body.IsRegistered
+	isBanned := body.IsBanned
+	if isRegistered != nil && *isRegistered && isBanned != nil && *isBanned {
+		httputil.WriteAPIError(w, http.StatusBadRequest, "表情包不能同时处于已注册和已禁用状态")
+		return
+	}
+	if isRegistered != nil && *isRegistered && isBanned == nil {
+		f := false
+		isBanned = &f
+	} else if isBanned != nil && *isBanned && isRegistered == nil {
+		f := false
+		isRegistered = &f
 	}
 	update := emojisystem.WebUIEmojiUpdate{
 		Description:  body.Description,
 		Emotion:      body.Emotion,
-		IsRegistered: body.IsRegistered,
-		IsBanned:     body.IsBanned,
+		IsRegistered: isRegistered,
+		IsBanned:     isBanned,
 		IsLocked:     body.IsLocked,
 	}
 	if update.Empty() {

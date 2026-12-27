@@ -150,6 +150,9 @@ func (r *Runtime) CollectPendingMessages() []ContextMessage {
 		r.opts.Debouncer.Consume()
 	}
 	r.pruneProcessedMessageCacheLocked()
+	if r.scheduler != nil {
+		r.scheduler.DiscardPendingWindow()
+	}
 	return pending
 }
 

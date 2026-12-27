@@ -8,9 +8,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,7 +102,7 @@ func (g *GraphStore) Save(dataDir string) error {
 	if err := activateSnapshot(dataDir, generation); err != nil {
 		return err
 	}
-	cleanupOldSnapshots(dataDir, generation)
+	g.cleanupOldSnapshots(dataDir, generation)
 	zap.L().Debug("图存储已保存", zap.String("data_dir", dataDir))
 	return nil
 }
@@ -327,9 +330,60 @@ func activateSnapshot(dataDir string, generation string) error {
 	return nil
 }
 
-// cleanupOldSnapshots 保留当前快照与最新两个快照，清理其余目录
-func cleanupOldSnapshots(dataDir string, activeGeneration string) {
+var (
+	snapshotTmpDirPattern = regexp.MustCompile(`^\.graph-[0-9a-f]{32}\.tmp$`)
+	snapshotGenDirPattern = regexp.MustCompile(`^graph-[0-9a-f]{32}$`)
+)
+
+// IsCorruptSnapshotError 判断图加载错误是否属于损坏或缺失的快照文件
+func IsCorruptSnapshotError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "zip:") ||
+		strings.Contains(msg, "解析 JSON 元数据失败") ||
+		strings.Contains(msg, "图快照元数据不存在") ||
+		strings.Contains(msg, "图快照邻接矩阵不存在") ||
+		strings.Contains(msg, "元数据文件不存在") ||
+		strings.Contains(msg, "图快照指针包含非法 generation") ||
+		strings.Contains(msg, "unexpected EOF") ||
+		strings.Contains(msg, "EOF")
+}
+
+// CleanupStaleSnapshotTemps 清理超过过期时间的残留临时快照目录
+func (g *GraphStore) CleanupStaleSnapshotTemps() {
+	if g.dataDir == "" {
+		return
+	}
+	g.cleanupOldSnapshots(g.dataDir, "")
+}
+
+// cleanupOldSnapshots 回收过期临时快照并按 retention 保留当前快照与最新历史快照
+func (g *GraphStore) cleanupOldSnapshots(dataDir string, activeGeneration string) {
 	snapshotsRoot := filepath.Join(dataDir, graphSnapshotsDirName)
+	rootInfo, err := os.Lstat(snapshotsRoot)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			zap.L().Warn("读取图快照目录失败", zap.Error(err))
+		}
+		return
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(snapshotsRoot)
+	if err != nil {
+		zap.L().Warn("解析图快照根目录失败", zap.Error(err))
+		return
+	}
 	entries, err := os.ReadDir(snapshotsRoot)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -337,38 +391,77 @@ func cleanupOldSnapshots(dataDir string, activeGeneration string) {
 		}
 		return
 	}
+	cutoff := time.Now().Add(-time.Duration(g.SnapshotTmpMaxAgeHours()) * time.Hour)
 	type snapshotDir struct {
 		name    string
 		modTime time.Time
 	}
-	dirs := make([]snapshotDir, 0, len(entries))
+	generations := make([]snapshotDir, 0, len(entries))
+	expired := make([]string, 0)
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		info, err := entry.Info()
+		name := entry.Name()
+		fullPath := filepath.Join(snapshotsRoot, name)
+		info, err := os.Lstat(fullPath)
 		if err != nil {
-			zap.L().Warn("读取图快照信息失败", zap.String("name", entry.Name()), zap.Error(err))
+			zap.L().Warn("无法检查图快照", zap.String("path", fullPath), zap.Error(err))
 			continue
 		}
-		dirs = append(dirs, snapshotDir{name: entry.Name(), modTime: info.ModTime()})
-	}
-	sort.Slice(dirs, func(i, j int) bool {
-		if !dirs[i].modTime.Equal(dirs[j].modTime) {
-			return dirs[i].modTime.After(dirs[j].modTime)
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
 		}
-		return dirs[i].name < dirs[j].name
+		switch {
+		case snapshotTmpDirPattern.MatchString(name):
+			if info.ModTime().After(cutoff) {
+				continue
+			}
+			children, err := os.ReadDir(fullPath)
+			if err != nil {
+				zap.L().Warn("无法检查临时图快照内容", zap.String("path", fullPath), zap.Error(err))
+				continue
+			}
+			allExpiredFiles := true
+			for _, child := range children {
+				cInfo, err := os.Lstat(filepath.Join(fullPath, child.Name()))
+				if err != nil || cInfo.Mode()&os.ModeSymlink != 0 || !cInfo.Mode().IsRegular() || cInfo.ModTime().After(cutoff) {
+					allExpiredFiles = false
+					break
+				}
+			}
+			if allExpiredFiles {
+				expired = append(expired, fullPath)
+			}
+		case activeGeneration != "" && name != activeGeneration && snapshotGenDirPattern.MatchString(name):
+			generations = append(generations, snapshotDir{name: name, modTime: info.ModTime()})
+		}
+	}
+	sort.Slice(generations, func(i, j int) bool {
+		if !generations[i].modTime.Equal(generations[j].modTime) {
+			return generations[i].modTime.After(generations[j].modTime)
+		}
+		return generations[i].name > generations[j].name
 	})
-	keep := map[string]struct{}{activeGeneration: {}}
-	for idx := 0; idx < len(dirs) && idx < 2; idx++ {
-		keep[dirs[idx].name] = struct{}{}
+	keepOthers := g.SnapshotRetention() - 1
+	if keepOthers < 0 {
+		keepOthers = 0
 	}
-	for _, dir := range dirs {
-		if _, ok := keep[dir.name]; ok {
+	obsolete := make([]string, 0)
+	if keepOthers < len(generations) {
+		for _, dir := range generations[keepOthers:] {
+			obsolete = append(obsolete, filepath.Join(snapshotsRoot, dir.name))
+		}
+	}
+	targets := append(expired, obsolete...)
+	for _, target := range targets {
+		info, err := os.Lstat(target)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(snapshotsRoot, dir.name)); err != nil {
-			zap.L().Warn("清理旧图快照失败", zap.String("name", dir.name), zap.Error(err))
+		resolvedTarget, err := filepath.EvalSymlinks(target)
+		if err != nil || filepath.Dir(resolvedTarget) != resolvedRoot {
+			continue
+		}
+		if err := os.RemoveAll(target); err != nil {
+			zap.L().Warn("清理图快照失败", zap.String("path", target), zap.Error(err))
 		}
 	}
 }

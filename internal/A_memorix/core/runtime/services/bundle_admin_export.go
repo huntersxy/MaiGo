@@ -3,6 +3,7 @@ package services
 // 知识包导出，对齐 Python bundle_admin_service.py 的 _export_bundle
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -73,6 +74,9 @@ func (s *BundleAdminService) exportBundle(payload map[string]any) map[string]any
 		}
 	}
 	docs := s.buildKnowledgeDocs(paragraphRows)
+	if asString(resolvedSelector["type"]) == "package" {
+		docs = s.restoreDocumentMetadataForExport(docs, selector)
+	}
 
 	knowledgeTables := s.collectKnowledgeTables(paragraphRows)
 	stateTables := map[string][]map[string]any{}
@@ -339,6 +343,66 @@ func (s *BundleAdminService) exportBundle(payload map[string]any) map[string]any
 		"success": true, "file_name": filepath.Base(target), "path": target,
 		"manifest": manifest, "counts": counts, "size": info.Size(),
 	}
+}
+
+// restoreDocumentMetadataForExport 从安装映射表还原逐段出处元数据
+func (s *BundleAdminService) restoreDocumentMetadataForExport(docs []any, selector map[string]any) []any {
+	token := strings.TrimSpace(firstNonEmpty(selector["installation_id"], selector["package_id"], selector["value"]))
+	if token == "" {
+		return docs
+	}
+	rows, err := s.Meta().Query(
+		`SELECT m.*, p.package_id FROM knowledge_package_paragraphs m
+		 JOIN knowledge_packages p ON m.installation_id = p.installation_id
+		 WHERE p.installation_id = ? OR p.package_id = ? ORDER BY m.installation_id, m.doc_id`,
+		token, token,
+	)
+	if err != nil {
+		return docs
+	}
+	byHash := make(map[string][]map[string]any, len(rows))
+	for _, row := range rows {
+		h := asString(row["paragraph_hash"])
+		byHash[h] = append(byHash[h], row)
+	}
+	exported := make([]any, 0, len(docs))
+	for _, rawDoc := range docs {
+		doc := asMap(rawDoc)
+		if doc == nil {
+			continue
+		}
+		docID := asString(doc["id"])
+		seenKeys := map[string]struct{}{}
+		unique := make([]map[string]any, 0)
+		for _, row := range byHash[docID] {
+			meta := jsonObject(rowString(row, "document_metadata_json"))
+			key := canonicalJSONText(meta)
+			if _, ok := seenKeys[key]; ok {
+				continue
+			}
+			seenKeys[key] = struct{}{}
+			unique = append(unique, row)
+		}
+		if len(unique) == 0 {
+			exported = append(exported, doc)
+			continue
+		}
+		for i, mapping := range unique {
+			item := cloneAnyMap(doc)
+			if len(unique) > 1 {
+				item["id"] = fmt.Sprintf("%s:%d", docID, i)
+			}
+			amx := cloneAnyMap(asMap(doc["a_memorix"]))
+			amx["source"] = ""
+			amx["metadata"] = map[string]any{}
+			item["a_memorix"] = amx
+			for k, v := range jsonObject(rowString(mapping, "document_metadata_json")) {
+				item[k] = v
+			}
+			exported = append(exported, item)
+		}
+	}
+	return exported
 }
 
 // emptyImageRecords 空图片记录结构

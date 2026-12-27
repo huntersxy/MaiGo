@@ -86,14 +86,21 @@ type ReplyLookup interface {
 	LookupReplyMessage(ctx context.Context, platform, sessionID, messageID string) (ReplyMessage, int, error)
 }
 
+// VoiceStore 可选语音原件持久化与读取端口；在清空内存字节前先落盘，转录时按哈希回读
+type VoiceStore interface {
+	StoreVoiceBinary(ctx context.Context, hash string, data []byte) error
+	LoadVoiceBinary(ctx context.Context, hash string) ([]byte, error)
+}
+
 // Processor 执行 SessionMessage.process() 的组件文本化
 type Processor struct {
-	Images  ImageDescriber
-	Emojis  EmojiDescriber
-	Voice   VoiceTranscriber
-	Persons PersonResolver
-	Replies ReplyLookup
-	Bot     BotIdentity
+	Images     ImageDescriber
+	Emojis     EmojiDescriber
+	Voice      VoiceTranscriber
+	VoiceStore VoiceStore
+	Persons    PersonResolver
+	Replies    ReplyLookup
+	Bot        BotIdentity
 }
 
 type replyMemoryEntry struct {
@@ -105,12 +112,77 @@ type replyMemoryEntry struct {
 }
 
 type processState struct {
-	mu      sync.Mutex
-	replies map[string]*replyMemoryEntry
+	mu        sync.Mutex
+	replies   map[string]*replyMemoryEntry
+	waitEdges map[string]map[string]int
 }
 
 func newProcessState() *processState {
-	return &processState{replies: map[string]*replyMemoryEntry{}}
+	return &processState{
+		replies:   map[string]*replyMemoryEntry{},
+		waitEdges: map[string]map[string]int{},
+	}
+}
+
+func (s *processState) addWaitEdge(waiter, target string) {
+	if waiter == "" || target == "" {
+		return
+	}
+	s.mu.Lock()
+	targets := s.waitEdges[waiter]
+	if targets == nil {
+		targets = map[string]int{}
+		s.waitEdges[waiter] = targets
+	}
+	targets[target]++
+	s.mu.Unlock()
+}
+
+func (s *processState) removeWaitEdge(waiter, target string) {
+	if waiter == "" || target == "" {
+		return
+	}
+	s.mu.Lock()
+	targets := s.waitEdges[waiter]
+	if targets != nil {
+		if targets[target] > 1 {
+			targets[target]--
+		} else {
+			delete(targets, target)
+			if len(targets) == 0 {
+				delete(s.waitEdges, waiter)
+			}
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *processState) wouldCreateCycle(waiter, target string) bool {
+	if waiter == "" || target == "" {
+		return false
+	}
+	if waiter == target {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	visited := map[string]bool{}
+	stack := []string{target}
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if current == waiter {
+			return true
+		}
+		if visited[current] {
+			continue
+		}
+		visited[current] = true
+		for next := range s.waitEdges[current] {
+			stack = append(stack, next)
+		}
+	}
+	return false
 }
 
 // registerPending 为合并转发节点登记占位，供并发回复组件等待
@@ -215,7 +287,7 @@ func (p *Processor) Process(ctx context.Context, msg *SessionMessage, opts Proce
 		wg.Add(1)
 		go func(i int, item messagecomponent.Component) {
 			defer wg.Done()
-			next, text, err := p.processSingle(ctx, msg, item, opts, state, 0)
+			next, text, err := p.processSingle(ctx, msg, item, opts, state, 0, "")
 			if err != nil {
 				zap.L().Error("处理消息组件时发生错误",
 					zap.String("component", item.FormatName()),
@@ -243,11 +315,11 @@ func (p *Processor) Process(ctx context.Context, msg *SessionMessage, opts Proce
 
 // ProcessSingle 处理单个组件，主要供测试和调试使用
 func (p *Processor) ProcessSingle(ctx context.Context, msg *SessionMessage, component messagecomponent.Component, opts ProcessOptions) (string, error) {
-	_, text, err := p.processSingle(ctx, msg, component, opts, newProcessState(), 0)
+	_, text, err := p.processSingle(ctx, msg, component, opts, newProcessState(), 0, "")
 	return text, err
 }
 
-func (p *Processor) processSingle(ctx context.Context, msg *SessionMessage, component messagecomponent.Component, opts ProcessOptions, state *processState, depth int) (messagecomponent.Component, string, error) {
+func (p *Processor) processSingle(ctx context.Context, msg *SessionMessage, component messagecomponent.Component, opts ProcessOptions, state *processState, depth int, waiterID string) (messagecomponent.Component, string, error) {
 	switch item := component.(type) {
 	case messagecomponent.TextComponent:
 		return component, item.Text, nil
@@ -304,23 +376,23 @@ func (p *Processor) processSingle(ctx context.Context, msg *SessionMessage, comp
 		}
 		return component, item.ToPlainText(), nil
 	case messagecomponent.ReplyComponent:
-		next, text, err := p.processReply(ctx, msg, item, state)
+		next, text, err := p.processReply(ctx, msg, item, state, waiterID)
 		return next, text, err
 	case *messagecomponent.ReplyComponent:
 		if item == nil {
 			return component, "", nil
 		}
-		next, text, err := p.processReply(ctx, msg, *item, state)
+		next, text, err := p.processReply(ctx, msg, *item, state, waiterID)
 		*item = next
 		return item, text, err
 	case messagecomponent.ForwardNodeComponent:
-		next, text, err := p.processForward(ctx, msg, item, opts, state, depth)
+		next, text, err := p.processForward(ctx, msg, item, opts, state, depth, waiterID)
 		return next, text, err
 	case *messagecomponent.ForwardNodeComponent:
 		if item == nil {
 			return component, "", nil
 		}
-		next, text, err := p.processForward(ctx, msg, *item, opts, state, depth)
+		next, text, err := p.processForward(ctx, msg, *item, opts, state, depth, waiterID)
 		*item = next
 		return item, text, err
 	case messagecomponent.DictComponent:
@@ -378,6 +450,14 @@ func (p *Processor) processEmoji(ctx context.Context, msg *SessionMessage, item 
 }
 
 func (p *Processor) processVoice(ctx context.Context, item messagecomponent.VoiceComponent, opts ProcessOptions) (messagecomponent.VoiceComponent, string, error) {
+	voiceBytes := item.Binary
+	if len(voiceBytes) > 0 && p.VoiceStore != nil {
+		// 先持久化原件再释放内存字节；保存失败时上抛并保留原始字节
+		if err := p.VoiceStore.StoreVoiceBinary(ctx, item.Hash, voiceBytes); err != nil {
+			return item, "", err
+		}
+		item.Binary = nil
+	}
 	if content := strings.TrimSpace(item.Content); content != "" {
 		item.Content = content
 		return item, content, nil
@@ -386,6 +466,13 @@ func (p *Processor) processVoice(ctx context.Context, item messagecomponent.Voic
 		item.Content = "[语音消息]"
 		return item, item.Content, nil
 	}
+	if len(voiceBytes) == 0 && strings.TrimSpace(item.Hash) != "" && p.VoiceStore != nil {
+		if loaded, err := p.VoiceStore.LoadVoiceBinary(ctx, item.Hash); err == nil {
+			voiceBytes = loaded
+		} else {
+			zap.L().Warn("按哈希回读语音原件失败", zap.String("hash", item.Hash), zap.Error(err))
+		}
+	}
 	if p.Voice == nil {
 		item.Content = "[语音消息，转录失败]"
 		return item, item.Content, nil
@@ -393,10 +480,9 @@ func (p *Processor) processVoice(ctx context.Context, item messagecomponent.Voic
 	text, ok, err := p.Voice.TranscribeVoice(ctx, VoiceRef{
 		Hash:    item.Hash,
 		Content: item.Content,
-		Binary:  item.Binary,
+		Binary:  voiceBytes,
 		Source:  item.Source,
 	})
-	// 对齐 Python：text is None → 转录失败；text=="" → "[语音: ]"
 	content := "[语音消息，转录失败]"
 	if err == nil && ok {
 		content = "[语音: " + text + "]"
@@ -446,37 +532,48 @@ func (p *Processor) processAt(ctx context.Context, msg *SessionMessage, item mes
 	return item, "@" + targetID, nil
 }
 
-func (p *Processor) processReply(ctx context.Context, msg *SessionMessage, item messagecomponent.ReplyComponent, state *processState) (messagecomponent.ReplyComponent, string, error) {
+func (p *Processor) processReply(ctx context.Context, msg *SessionMessage, item messagecomponent.ReplyComponent, state *processState, waiterID string) (messagecomponent.ReplyComponent, string, error) {
 	// 对齐 Python：content/sender_id 按真值判断（空串为假，空白串为真），文案保留原始空白
 	if item.TargetContent != nil && item.SenderID != nil && *item.TargetContent != "" && *item.SenderID != "" {
 		return item, "[回复了" + replyDisplayName(item.SenderCardname, item.SenderNickname, *item.SenderID) + "的消息: " + *item.TargetContent + "]", nil
 	}
 	targetID := strings.TrimSpace(item.TargetMessageID)
-	if entry, ok := state.lookupReply(targetID); ok && entry != nil {
-		if entry.ready != nil {
-			select {
-			case <-entry.ready:
-			case <-ctx.Done():
-				return item, "", ctx.Err()
+	if targetID != "" {
+		if entry, ok := state.lookupReply(targetID); ok && entry != nil {
+			if entry.ready != nil {
+				if state.wouldCreateCycle(waiterID, targetID) {
+					zap.L().Warn("检测到合并转发引用等待环，已短路占位", zap.String("target_message_id", targetID))
+					content := "[循环引用消息]"
+					item = replyComponentWithTarget(item, content, entry.User)
+					return item, formatReplyText(entry.User, content), nil
+				}
+				state.addWaitEdge(waiterID, targetID)
+				select {
+				case <-entry.ready:
+					state.removeWaitEdge(waiterID, targetID)
+				case <-ctx.Done():
+					state.removeWaitEdge(waiterID, targetID)
+					return item, "", ctx.Err()
+				}
 			}
+			if entry.err != nil {
+				return item, "", entry.err
+			}
+			item = replyComponentWithTarget(item, entry.Content, entry.User)
+			return item, formatReplyText(entry.User, entry.Content), nil
 		}
-		if entry.err != nil {
-			return item, "", entry.err
-		}
-		item = replyComponentWithTarget(item, entry.Content, entry.User)
-		return item, formatReplyText(entry.User, entry.Content), nil
-	}
-	if p.Replies != nil && msg != nil {
-		message, count, err := p.Replies.LookupReplyMessage(ctx, msg.Platform, msg.SessionID, targetID)
-		switch {
-		case err != nil:
-			zap.L().Error("查询回复消息时发生错误: " + err.Error())
-		case count > 1:
-			zap.L().Error("查询回复消息时发生错误: 引用消息 ID 在当前聊天流中不唯一")
-		case count == 1:
-			state.storeReply(targetID, message.Content, message.Sender)
-			item = replyComponentWithTarget(item, message.Content, message.Sender)
-			return item, formatReplyText(message.Sender, message.Content), nil
+		if p.Replies != nil && msg != nil {
+			message, count, err := p.Replies.LookupReplyMessage(ctx, msg.Platform, msg.SessionID, targetID)
+			switch {
+			case err != nil:
+				zap.L().Error("查询回复消息时发生错误: " + err.Error())
+			case count > 1:
+				zap.L().Error("查询回复消息时发生错误: 引用消息 ID 在当前聊天流中不唯一")
+			case count == 1:
+				state.storeReply(targetID, message.Content, message.Sender)
+				item = replyComponentWithTarget(item, message.Content, message.Sender)
+				return item, formatReplyText(message.Sender, message.Content), nil
+			}
 		}
 	}
 	if item.TargetContent != nil && *item.TargetContent != "" {
@@ -496,7 +593,7 @@ func replyComponentWithTarget(item messagecomponent.ReplyComponent, content stri
 	return item
 }
 
-func (p *Processor) processForward(ctx context.Context, msg *SessionMessage, item messagecomponent.ForwardNodeComponent, opts ProcessOptions, state *processState, depth int) (messagecomponent.ForwardNodeComponent, string, error) {
+func (p *Processor) processForward(ctx context.Context, msg *SessionMessage, item messagecomponent.ForwardNodeComponent, opts ProcessOptions, state *processState, depth int, parentWaiterID string) (messagecomponent.ForwardNodeComponent, string, error) {
 	state.registerForwardComponents(item.ForwardComponents)
 	type forwardNodeResult struct {
 		line string
@@ -506,9 +603,16 @@ func (p *Processor) processForward(ctx context.Context, msg *SessionMessage, ite
 	results := make([]forwardNodeResult, len(item.ForwardComponents))
 	var wg sync.WaitGroup
 	for index, node := range item.ForwardComponents {
+		nodeID := strings.TrimSpace(node.MessageID)
+		if parentWaiterID != "" && nodeID != "" {
+			state.addWaitEdge(parentWaiterID, nodeID)
+		}
 		wg.Add(1)
-		go func(i int, current messagecomponent.ForwardComponent) {
+		go func(i int, current messagecomponent.ForwardComponent, currentWaiter string) {
 			defer wg.Done()
+			if parentWaiterID != "" && currentWaiter != "" {
+				defer state.removeWaitEdge(parentWaiterID, currentWaiter)
+			}
 			user := UserInfo{UserID: "未知用户", UserNickname: "未知用户"}
 			if current.UserID != nil && strings.TrimSpace(*current.UserID) != "" {
 				user.UserID = strings.TrimSpace(*current.UserID)
@@ -522,7 +626,7 @@ func (p *Processor) processForward(ctx context.Context, msg *SessionMessage, ite
 			texts := make([]string, 0, len(current.Content))
 			children := make([]messagecomponent.Component, len(current.Content))
 			for childIndex, child := range current.Content {
-				next, text, err := p.processSingle(ctx, msg, child, opts, state, depth+1)
+				next, text, err := p.processSingle(ctx, msg, child, opts, state, depth+1, currentWaiter)
 				children[childIndex] = next
 				if err != nil {
 					zap.L().Error("处理消息组件时发生错误", zap.Error(err))
@@ -546,7 +650,7 @@ func (p *Processor) processForward(ctx context.Context, msg *SessionMessage, ite
 				line: strings.Repeat("-", depth*2) + " 【" + name + "】: " + content,
 				node: current,
 			}
-		}(index, node)
+		}(index, node, nodeID)
 	}
 	wg.Wait()
 	lines := make([]string, 0, len(results))
@@ -623,8 +727,6 @@ func processDictComponent(item messagecomponent.DictComponent) string {
 		}
 	}
 	switch rawType {
-	case "file":
-		return buildFileComponentText(payload)
 	case "json":
 		for _, key := range []string{"text", "prompt"} {
 			if text, ok := payload[key].(string); ok && strings.TrimSpace(text) != "" {
@@ -633,42 +735,5 @@ func processDictComponent(item messagecomponent.DictComponent) string {
 		}
 		return "[json]"
 	}
-	// Python 的 raw_type 缺省为 dict，因此任何非空类型都会进入这里
 	return "[" + rawType + "]"
-}
-
-func buildFileComponentText(payload map[string]any) string {
-	name := firstMapString(payload, "name", "file", "file_name", "filename")
-	size := firstMapString(payload, "size", "file_size")
-	url := firstMapString(payload, "url", "file_url")
-	if name == "" && size == "" && url == "" {
-		return "[文件]"
-	}
-	textParts := make([]string, 0, 2)
-	if name != "" {
-		textParts = append(textParts, name)
-	}
-	if size != "" {
-		textParts = append(textParts, "大小: "+size)
-	}
-	text := "[文件]"
-	if len(textParts) > 0 {
-		text = "[文件] " + strings.Join(textParts, "，")
-	}
-	if url != "" {
-		text = text + "，链接: " + url
-	}
-	return text
-}
-
-func firstMapString(mapping map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := mapping[key]; ok && value != nil {
-			// 对齐 Python str(payload.get(...) or "")：数字 size 等也要转字符串
-			if text := strings.TrimSpace(anyString(value)); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
 }

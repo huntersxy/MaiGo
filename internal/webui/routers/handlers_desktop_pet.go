@@ -153,9 +153,11 @@ func (d Deps) handleDesktopPetStatus(w http.ResponseWriter, r *http.Request) {
 	if d.DesktopPet != nil {
 		status = d.DesktopPet.Status()
 	}
-	todos, err := d.desktopPetTodoSummary()
-	if err != nil {
-		todos = map[string]any{"pending": 0, "items": []any{}}
+	var todos any
+	if status.Enabled {
+		if summary, err := d.desktopPetTodoSummary(); err == nil {
+			todos = summary
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled": status.Enabled, "supported": status.Supported, "running": status.Running,

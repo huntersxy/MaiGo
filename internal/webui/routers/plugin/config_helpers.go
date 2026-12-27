@@ -136,10 +136,14 @@ func runnerUnavailable(err error) bool {
 
 func pluginConfigStatusNote(status string) string {
 	switch status {
+	case "pending_dependencies":
+		return "宿主正在准备插件依赖，完成后自动恢复"
 	case "config_error":
 		return "配置仍有错误，插件业务暂停"
 	case "stopped":
 		return "运行时尚未启动"
+	case "inactive":
+		return "插件已禁用，配置已保存"
 	default:
 		return "配置已同步到插件运行时"
 	}

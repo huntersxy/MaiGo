@@ -314,13 +314,14 @@ func (s *WebUIService) Upload(ctx context.Context, upload WebUIEmojiUpload) (Web
 			storedPath = saved
 		}
 		if err := s.db(ctx).Model(&memory.EmojiRecord{}).Where("id = ?", existing.ID).Updates(map[string]any{
-			"full_path":     storedPath,
-			"no_file_flag":  false,
-			"description":   description,
-			"is_registered": true,
-			"is_banned":     false,
-			"is_locked":     upload.IsLocked || existing.IsLocked,
-			"register_time": now,
+			"full_path":          storedPath,
+			"no_file_flag":       false,
+			"file_missing_since": nil,
+			"description":        description,
+			"is_registered":      true,
+			"is_banned":          false,
+			"is_locked":          upload.IsLocked || existing.IsLocked,
+			"register_time":      now,
 		}).Error; err != nil {
 			return WebUIEmoji{}, "", false, err
 		}

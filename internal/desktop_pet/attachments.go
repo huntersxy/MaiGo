@@ -41,6 +41,42 @@ type ChatRequest struct {
 	Images []ChatRequestImage `json:"images"`
 }
 
+// ValidateChatRequest 校验图文请求，返回带真实 MIME 的规范化请求
+func ValidateChatRequest(request ChatRequest) (ChatRequest, error) {
+	text := strings.TrimSpace(request.Text)
+	if utf8.RuneCountInString(text) > desktopPetRequestText || len(request.Images) > desktopPetRequestImages || (text == "" && len(request.Images) == 0) {
+		return ChatRequest{}, fmt.Errorf("最多 10000 字、4 张图片，消息不能为空")
+	}
+	maxEncodedLen := (desktopPetImageBytes + 2) / 3 * 4
+	normalized := make([]ChatRequestImage, 0, len(request.Images))
+	for _, item := range request.Images {
+		if len(item.Base64) > maxEncodedLen {
+			return ChatRequest{}, fmt.Errorf("每张图片不能超过 8 MiB")
+		}
+		payload, decodeErr := strictBase64Decode(item.Base64)
+		if decodeErr != nil {
+			return ChatRequest{}, fmt.Errorf("图片数据无效")
+		}
+		if len(payload) > desktopPetImageBytes {
+			return ChatRequest{}, fmt.Errorf("每张图片不能超过 8 MiB")
+		}
+		info, infoErr := parseImageInfo(payload)
+		if infoErr != nil {
+			return ChatRequest{}, fmt.Errorf("仅支持 PNG、JPEG、WebP 或 GIF 图片")
+		}
+		if info.Width*info.Height > desktopPetRequestPixels {
+			return ChatRequest{}, fmt.Errorf("图片不能超过 2500 万像素")
+		}
+		switch info.MIME {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
+		default:
+			return ChatRequest{}, fmt.Errorf("仅支持 PNG、JPEG、WebP 或 GIF 图片")
+		}
+		normalized = append(normalized, ChatRequestImage{Base64: item.Base64, MimeType: info.MIME})
+	}
+	return ChatRequest{Text: text, Images: normalized}, nil
+}
+
 // ReadChatRequest 读取并校验图文请求，读完即删除临时文件
 func ReadChatRequest(directory, requestID string) (ChatRequest, error) {
 	if !desktopPetRequestIDPattern.MatchString(requestID) {
@@ -63,28 +99,7 @@ func ReadChatRequest(directory, requestID string) (ChatRequest, error) {
 	if err := sonic.Unmarshal(raw, &request); err != nil {
 		return ChatRequest{}, fmt.Errorf("图文消息格式无效")
 	}
-	text := strings.TrimSpace(request.Text)
-	if utf8.RuneCountInString(text) > desktopPetRequestText || len(request.Images) > desktopPetRequestImages || (text == "" && len(request.Images) == 0) {
-		return ChatRequest{}, fmt.Errorf("最多 10000 字、4 张图片，消息不能为空")
-	}
-	for i := range request.Images {
-		payload, decodeErr := strictBase64Decode(request.Images[i].Base64)
-		if decodeErr != nil {
-			return ChatRequest{}, fmt.Errorf("图片 base64 无效")
-		}
-		if len(payload) > desktopPetImageBytes {
-			return ChatRequest{}, fmt.Errorf("每张图片不能超过 8 MiB")
-		}
-		info, infoErr := parseImageInfo(payload)
-		if infoErr != nil {
-			return ChatRequest{}, fmt.Errorf("无法识别的图片格式")
-		}
-		if info.Width*info.Height > desktopPetRequestPixels {
-			return ChatRequest{}, fmt.Errorf("图片不能超过 2500 万像素")
-		}
-		request.Images[i].MimeType = info.MIME
-	}
-	return ChatRequest{Text: text, Images: request.Images}, nil
+	return ValidateChatRequest(request)
 }
 
 // strictBase64Decode 严格解码，拒绝 Python validate=True 会报错的换行与非法字符

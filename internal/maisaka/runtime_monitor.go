@@ -281,6 +281,17 @@ func (r *Runtime) IsRunning() bool {
 	return r.running
 }
 
+// IsStopping 返回运行时是否正在停止或已停止
+func (r *Runtime) IsStopping() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	running := r.running
+	r.mu.Unlock()
+	return !running || (r.ctx != nil && r.ctx.Err() != nil)
+}
+
 // Start 启动运行时主循环
 func (r *Runtime) Start() {
 	r.mu.Lock()
@@ -289,21 +300,24 @@ func (r *Runtime) Start() {
 		return
 	}
 	r.running = true
+	r.mainLoopWG.Add(1)
 	r.mu.Unlock()
 	go func() {
+		defer r.mainLoopWG.Done()
 		if err := r.engine.RunLoop(r.ctx); err != nil && r.ctx.Err() == nil {
 			zap.L().Error(r.logPrefix+" Maisaka 内部循环异常退出", zap.Error(err))
 		}
 	}()
 }
 
-// Stop 停止运行时主循环
+// Stop 停止运行时主循环并等待其退出后再回收后台资源
 func (r *Runtime) Stop() {
 	r.mu.Lock()
 	r.running = false
 	r.mu.Unlock()
 	r.scheduler.Close()
 	r.cancel()
+	r.mainLoopWG.Wait()
 	if r.subagentTasks != nil {
 		r.subagentTasks.CancelAll()
 	}

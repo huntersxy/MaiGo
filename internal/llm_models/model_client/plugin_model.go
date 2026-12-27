@@ -6,6 +6,7 @@ package model_client
 // Context Item 协议（item_schema_version=1），响应优先 output_items，兼容旧版标量协议。
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -456,25 +457,35 @@ func ModelInfoSnapshotForConfig(cfg ModelConfig) map[string]any {
 	return snapshot
 }
 
-// invoke 发起 RPC 并按 MaiBot 语义分类错误
+// invoke 发起 RPC 并按 MaiBot 语义分类错误：
+// 超时/E_TIMEOUT 映射为 NetworkError（可重试），业务/RPC 错误映射为 RequestError（不可重试），
+// 仅非字典返回值映射为 ParseError。
 func (m *pluginModel) invoke(ctx context.Context, operation string, request map[string]any) (map[string]any, error) {
 	result, err := m.invoker.InvokeLLMProvider(ctx, m.pluginID, m.cfg.ClientType, operation, request, m.timeoutMS())
 	if err != nil {
 		if abortErr := abortErrorFromContext(ctx); abortErr != nil {
 			return nil, abortErr
 		}
-		return nil, &ParseError{Message: fmt.Sprintf("插件 LLM Provider RPC 调用失败: %v", err)}
+		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "E_TIMEOUT") {
+			return nil, &NetworkError{Message: fmt.Sprintf("插件 LLM Provider RPC 调用超时: %v", err), Err: err}
+		}
+		return nil, &RequestError{Message: fmt.Sprintf("插件 LLM Provider RPC 调用失败: %v", err), Err: err}
 	}
 	if len(result.Error) > 0 {
-		return nil, &ParseError{Message: pluginErrorMessage(result.Error, "插件 LLM Provider 调用失败")}
+		code, _ := result.Error["code"].(string)
+		msg := pluginErrorMessage(result.Error, "插件 LLM Provider 调用失败")
+		if strings.TrimSpace(code) == "E_TIMEOUT" {
+			return nil, &NetworkError{Message: fmt.Sprintf("插件 LLM Provider RPC 调用超时: %s", msg)}
+		}
+		return nil, &RequestError{Message: msg}
 	}
 	success, _ := result.Payload["success"].(bool)
 	payloadResult := result.Payload["result"]
 	if !success {
 		if text, ok := payloadResult.(string); ok && strings.TrimSpace(text) != "" {
-			return nil, &ParseError{Message: text}
+			return nil, &RequestError{Message: text}
 		}
-		return nil, &ParseError{Message: "插件 LLM Provider 返回失败"}
+		return nil, &RequestError{Message: "插件 LLM Provider 返回失败"}
 	}
 	decoded, ok := payloadResult.(map[string]any)
 	if !ok {

@@ -710,13 +710,19 @@ func (g *GroupRuntime) flushCallbacks() {
 	defer g.flushWG.Done()
 	for {
 		g.mu.Lock()
-		if !g.dirty {
+		if g.closed || !g.dirty {
 			g.flushing = false
 			g.mu.Unlock()
 			return
 		}
 		g.dirty = false
 		g.mu.Unlock()
+		g.mu.Lock()
+		closed := g.closed
+		g.mu.Unlock()
+		if closed {
+			return
+		}
 		if err := g.Checkpoint(g.ctx); err != nil {
 			g.mu.Lock()
 			g.failed = true

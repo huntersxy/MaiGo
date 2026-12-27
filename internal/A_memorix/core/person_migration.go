@@ -44,7 +44,17 @@ func BuildPersonMigration(plan PersonMigrationPlanner, platform, sourceUser, tar
 			return err
 		}
 	}
-	for _, table := range []string{"person_identities", "person_identity_aliases", "person_profile_overrides", "person_profile_alias_overrides", "person_profile_refresh_queue"} {
+	for _, table := range []string{
+		"identity_binding_conflicts",
+		"observed_person_names",
+		"person_fact_verification",
+		"person_writeback_candidates",
+		"person_identities",
+		"person_identity_aliases",
+		"person_profile_overrides",
+		"person_profile_alias_overrides",
+		"person_profile_refresh_queue",
+	} {
 		var merge func(string, map[string]any, map[string]any) (map[string]any, error)
 		if table == "person_profile_alias_overrides" {
 			merge = func(key string, source, target map[string]any) (map[string]any, error) {
@@ -57,12 +67,49 @@ func BuildPersonMigration(plan PersonMigrationPlanner, platform, sourceUser, tar
 			}
 		}
 		if err := plan.Transform(table, "person_id IN (?,?)", people, func(row map[string]any) (map[string]any, error) {
+			if table == "identity_binding_conflicts" {
+				if row["platform"] != nil && row["platform"] != migration.platform {
+					return row, nil
+				}
+				row["expected_id"] = migration.rewrite(row["expected_id"], "person_id")
+				return row, nil
+			}
+			if table == "person_fact_verification" {
+				row["state"] = "pending"
+				row["proof"] = ""
+				row["supplement"] = "[]"
+				row["revision"] = ""
+				if _, ok := row["retry_at"]; ok {
+					row["retry_at"] = int64(0)
+				}
+				if _, ok := row["was_verified"]; ok {
+					row["was_verified"] = int64(0)
+				}
+			}
+			if table == "person_writeback_candidates" {
+				row["retry_at"] = int64(0)
+				if _, ok := row["attempts"]; ok {
+					row["attempts"] = int64(0)
+				}
+			}
 			if table == "person_profile_refresh_queue" {
 				row["status"], row["reason"] = "pending", "person_identity_migration"
 				row["retry_count"], row["last_error"] = int64(0), nil
 			}
-			return migration.rewriteRow(row)
+			return migration.rewriteRowForTable(table, row)
 		}, merge, false); err != nil {
+			if table == "identity_binding_conflicts" {
+				if err := plan.Transform(table, "expected_id IN (?,?)", people, func(row map[string]any) (map[string]any, error) {
+					if row["platform"] != nil && row["platform"] != migration.platform {
+						return row, nil
+					}
+					row["expected_id"] = migration.rewrite(row["expected_id"], "person_id")
+					return row, nil
+				}, nil, false); err != nil {
+					return err
+				}
+				continue
+			}
 			return err
 		}
 	}
@@ -155,11 +202,16 @@ func (migration *personMemoryMigration) moveSnapshots(plan PersonMigrationPlanne
 }
 
 func (migration *personMemoryMigration) rewriteRow(row map[string]any) (map[string]any, error) {
+	return migration.rewriteRowForTable("", row)
+}
+
+func (migration *personMemoryMigration) rewriteRowForTable(table string, row map[string]any) (map[string]any, error) {
 	for key, value := range row {
 		if key == "user_id" && row["platform"] != nil && row["platform"] != migration.platform {
 			continue
 		}
-		if raw, ok := value.(string); ok && raw != "" && (strings.HasSuffix(key, "_json") || key == "metadata") {
+		isJSON := strings.HasSuffix(key, "_json") || key == "metadata" || (table == "person_writeback_candidates" && key == "payload")
+		if raw, ok := value.(string); ok && raw != "" && isJSON {
 			var data any
 			decoder := json.NewDecoder(strings.NewReader(raw))
 			decoder.UseNumber()
@@ -184,6 +236,13 @@ func (migration *personMemoryMigration) rewriteRow(row map[string]any) (map[stri
 func (migration *personMemoryMigration) rewrite(value any, key string) any {
 	switch item := value.(type) {
 	case map[string]any:
+		if key == "attribution_fact_people" {
+			result := make(map[string]any, len(item))
+			for fact, ids := range item {
+				result[fact] = migration.rewrite(ids, "person_ids")
+			}
+			return result
+		}
 		result := make(map[string]any, len(item))
 		for field, child := range item {
 			result[field] = migration.rewrite(child, field)
@@ -216,7 +275,7 @@ func (migration *personMemoryMigration) rewrite(value any, key string) any {
 		return result
 	case string:
 		switch key {
-		case "person_id", "person_ids", "target_person_id":
+		case "person_id", "person_ids", "target_person_id", "participants":
 			if item == migration.source {
 				return migration.target
 			}

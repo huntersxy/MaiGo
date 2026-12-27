@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,58 @@ func readManifestPluginID(pluginPath string) (string, bool) {
 	return id, id != ""
 }
 
+// ParsePluginEnabled 统一解析插件配置中的 plugin.enabled 开关值
+func ParsePluginEnabled(value any, strict bool) (bool, error) {
+	switch typed := value.(type) {
+	case bool:
+		return typed, nil
+	case int:
+		if typed == 0 || typed == 1 {
+			return typed == 1, nil
+		}
+	case int64:
+		if typed == 0 || typed == 1 {
+			return typed == 1, nil
+		}
+	case uint:
+		if typed == 0 || typed == 1 {
+			return typed == 1, nil
+		}
+	case uint64:
+		if typed == 0 || typed == 1 {
+			return typed == 1, nil
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "0", "false", "no", "off", "disabled", "f", "n":
+			return false, nil
+		case "1", "true", "yes", "on", "enabled", "t", "y":
+			return true, nil
+		}
+	}
+	if strict {
+		return false, fmt.Errorf("无效的 plugin.enabled 布尔值: %#v", value)
+	}
+	return true, nil
+}
+
+// IsPluginConfigEnabled 根据已解析的配置字典判断插件是否处于启用状态
+func IsPluginConfigEnabled(cfg map[string]any) bool {
+	if cfg == nil {
+		return true
+	}
+	section, ok := cfg["plugin"].(map[string]any)
+	if !ok {
+		return true
+	}
+	value, ok := section["enabled"]
+	if !ok {
+		return true
+	}
+	enabled, _ := ParsePluginEnabled(value, false)
+	return enabled
+}
+
 func readCommunityPluginEnabled(configPath string) (bool, error) {
 	raw, err := os.ReadFile(filepath.Clean(configPath))
 	if err != nil {
@@ -163,10 +216,7 @@ func readCommunityPluginEnabled(configPath string) (bool, error) {
 	if !ok {
 		return true, nil
 	}
-	if typed, ok := value.(bool); ok {
-		return typed, nil
-	}
-	return true, nil
+	return ParsePluginEnabled(value, true)
 }
 
 // NativePluginConfigRoots 返回已登记原生适配器的配置父目录，供 watcher 扫描

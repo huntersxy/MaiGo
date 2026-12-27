@@ -205,9 +205,20 @@ func (s *Supervisor) ProxyEndpoint(botID string) (string, error) {
 	return instance.endpoint, nil
 }
 
+func (s *Supervisor) botOperationBlocker(bot BotRecord, retry string) error {
+	if msg := s.workspace.OperationBlocker(bot, retry); msg != "" {
+		return errors.New(msg)
+	}
+	return s.startBlocker()
+}
+
 // Start 启动指定 Bot 并记为期望运行
 func (s *Supervisor) Start(botID string) (BotStatus, error) {
-	if err := s.startBlocker(); err != nil {
+	bot, err := s.workspace.Registry.GetBot(botID)
+	if err != nil {
+		return BotStatus{}, err
+	}
+	if err := s.botOperationBlocker(bot, ""); err != nil {
 		return BotStatus{}, err
 	}
 	if s.prepareDependencies != nil {
@@ -215,8 +226,7 @@ func (s *Supervisor) Start(botID string) (BotStatus, error) {
 			return BotStatus{}, err
 		}
 	}
-	bot, err := s.workspace.Registry.GetBot(botID)
-	if err != nil {
+	if err := s.botOperationBlocker(bot, ""); err != nil {
 		return BotStatus{}, err
 	}
 	if _, err := s.workspace.Registry.SetDesiredState(botID, "running"); err != nil {
@@ -262,7 +272,11 @@ func (s *Supervisor) Stop(botID string) (BotStatus, error) {
 
 // Restart 重启指定 Bot
 func (s *Supervisor) Restart(botID string) (BotStatus, error) {
-	if err := s.startBlocker(); err != nil {
+	bot, err := s.workspace.Registry.GetBot(botID)
+	if err != nil {
+		return BotStatus{}, err
+	}
+	if err := s.botOperationBlocker(bot, ""); err != nil {
 		return BotStatus{}, err
 	}
 	if s.prepareDependencies != nil {
@@ -270,8 +284,7 @@ func (s *Supervisor) Restart(botID string) (BotStatus, error) {
 			return BotStatus{}, err
 		}
 	}
-	bot, err := s.workspace.Registry.GetBot(botID)
-	if err != nil {
+	if err := s.botOperationBlocker(bot, ""); err != nil {
 		return BotStatus{}, err
 	}
 	if _, err := s.workspace.Registry.SetDesiredState(botID, "running"); err != nil {
@@ -293,11 +306,15 @@ func (s *Supervisor) Restart(botID string) (BotStatus, error) {
 
 // Manage 执行重命名、归档或克隆；归档与克隆会先停止目标且不改写期望状态
 func (s *Supervisor) Manage(botID, action, name string) (map[string]any, error) {
-	if err := s.startBlocker(); err != nil {
-		return nil, err
-	}
 	bot, err := s.workspace.Registry.GetBot(botID)
 	if err != nil {
+		return nil, err
+	}
+	retry := ""
+	if action == "archive" {
+		retry = "archive"
+	}
+	if err := s.botOperationBlocker(bot, retry); err != nil {
 		return nil, err
 	}
 	switch action {
@@ -364,11 +381,20 @@ func statusPayload(status BotStatus) map[string]any {
 
 // RunFileOperation 保持期望状态并锁住实例目录执行磁盘事务，期间不再拉起
 func (s *Supervisor) RunFileOperation(botID string, operation func() error) error {
+	return s.RunFileOperationWithMode(botID, operation, false)
+}
+
+// RunFileOperationWithMode 保持期望状态并锁住实例目录执行磁盘事务，导入可继续处理待恢复事务
+func (s *Supervisor) RunFileOperationWithMode(botID string, operation func() error, importing bool) error {
 	bot, err := s.workspace.Registry.GetBot(botID)
 	if err != nil {
 		return err
 	}
-	if err := s.startBlocker(); err != nil {
+	retry := ""
+	if importing {
+		retry = "import"
+	}
+	if err := s.botOperationBlocker(bot, retry); err != nil {
 		return err
 	}
 	instance := s.runtime(bot)
@@ -437,6 +463,10 @@ func (s *Supervisor) startDesired(prepareDependencies bool) []string {
 	failures := make([]string, 0)
 	for _, bot := range bots {
 		if bot.DesiredState != "running" || bot.Initialization != "initialized" {
+			continue
+		}
+		if blocker := s.workspace.OperationBlocker(bot, ""); blocker != "" {
+			fmt.Printf("跳过自动启动 Bot %s：%s\n", bot.Name, blocker)
 			continue
 		}
 		instance := s.runtime(bot)
@@ -555,6 +585,9 @@ func (s *Supervisor) spawn(ctx context.Context, instance *SupervisedBot) error {
 		instance.exitedAt = time.Now().UTC().Format(time.RFC3339)
 		instance.mu.Unlock()
 		return errors.New(message)
+	}
+	if err := s.botOperationBlocker(bot, ""); err != nil {
+		return blocker(err.Error())
 	}
 	if bot.Initialization != "initialized" {
 		return blocker(fmt.Sprintf("Bot 尚未完成配置初始化: %s", bot.Name))
@@ -752,7 +785,7 @@ func (s *Supervisor) watchReadiness(instance *SupervisedBot) {
 	}
 }
 
-// stop 先请求 Worker 优雅退出，超时后强制结束进程树
+// stop 先请求 Worker 优雅退出，超时后强制结束进程树；退出码非 0 视为未干净停止
 func (s *Supervisor) stop(instance *SupervisedBot, timeout time.Duration) error {
 	instance.mu.Lock()
 	command := instance.process
@@ -772,12 +805,29 @@ func (s *Supervisor) stop(instance *SupervisedBot, timeout time.Duration) error 
 	_ = signalGracefulStop(command)
 	select {
 	case <-waitDone:
+		instance.mu.Lock()
+		code := instance.exitCode
+		logPath := instance.LogPath()
+		instance.mu.Unlock()
+		if code != nil && *code != 0 {
+			err := fmt.Errorf("Worker 退出码 %d；请查看 %s", *code, logPath)
+			instance.mu.Lock()
+			instance.status = "failed"
+			instance.errMsg = err.Error()
+			instance.mu.Unlock()
+			return err
+		}
 		return nil
 	case <-time.After(timeout):
 		killProcessTree(command)
 		select {
 		case <-waitDone:
-			return nil
+			err := errors.New("进程树已强制终止；未确认优雅关闭")
+			instance.mu.Lock()
+			instance.status = "failed"
+			instance.errMsg = err.Error()
+			instance.mu.Unlock()
+			return err
 		case <-time.After(6 * time.Second):
 			return errors.New("Bot 进程树强制回收超时")
 		}

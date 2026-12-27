@@ -26,9 +26,77 @@ import (
 
 // TodoStore 桌宠待办的原子 JSON 存储
 type TodoStore struct {
-	path  string
-	mu    sync.Mutex
-	items []map[string]any
+	path            string
+	mu              sync.Mutex
+	items           []map[string]any
+	unsavedReceipts map[string]map[string]any
+}
+
+// Get 按 ID 返回单个待办副本
+func (s *TodoStore) Get(todoID string) (map[string]any, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.items {
+		if asString(item["id"]) == todoID {
+			return copyAnyMap(item), true
+		}
+	}
+	return nil, false
+}
+
+// HasDue 判断当前是否存在已到期且无条件的待办
+func (s *TodoStore) HasDue(now float64, kind *string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.items {
+		if asString(item["status"]) != "pending" || strings.TrimSpace(asString(item["condition"])) != "" {
+			continue
+		}
+		if item["due_at"] == nil || asFloat(item["due_at"]) > now {
+			continue
+		}
+		if kind != nil && asString(item["kind"]) != *kind {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// FlushReceipts 尝试把内存里尚未落盘的结算回执重新写入磁盘
+func (s *TodoStore) FlushReceipts() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.unsavedReceipts) == 0 {
+		return nil
+	}
+	items := append([]map[string]any(nil), s.items...)
+	changed := false
+	for index, item := range items {
+		id := asString(item["id"])
+		receipt, ok := s.unsavedReceipts[id]
+		if !ok {
+			continue
+		}
+		if asString(item["revision"]) != asString(receipt["revision"]) || asString(item["status"]) != "dispatching" {
+			delete(s.unsavedReceipts, id)
+			continue
+		}
+		updated := copyAnyMap(item)
+		updated["status"] = receipt["status"]
+		updated["error"] = receipt["error"]
+		items[index] = updated
+		changed = true
+	}
+	if !changed {
+		s.unsavedReceipts = nil
+		return nil
+	}
+	if err := s.save(items); err != nil {
+		return err
+	}
+	s.unsavedReceipts = nil
+	return nil
 }
 
 func newScheduleID() string {
@@ -253,7 +321,7 @@ func (s *TodoStore) ClaimCondition(todoID, revision, evidence string) (map[strin
 	return nil, fmt.Errorf("待办已修改或删除，请重新查询")
 }
 
-// Finish 结算领取结果：失败保留原因，成功后标记 triggered
+// Finish 结算领取结果：失败保留原因，成功后标记 triggered；写盘失败时暂存回执供后续重试
 func (s *TodoStore) Finish(todoID, revision, errorText string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,16 +330,29 @@ func (s *TodoStore) Finish(todoID, revision, errorText string) error {
 		if item["id"] != todoID || item["revision"] != revision || item["status"] != "dispatching" {
 			continue
 		}
-		updated := copyAnyMap(item)
+		status := "triggered"
+		errVal := ""
 		if errorText != "" {
-			updated["status"] = "failed"
-			updated["error"] = errorText
-		} else {
-			updated["status"] = "triggered"
-			updated["error"] = ""
+			status = "failed"
+			errVal = errorText
 		}
+		updated := copyAnyMap(item)
+		updated["status"] = status
+		updated["error"] = errVal
 		items[index] = updated
-		return s.save(items)
+		if err := s.save(items); err != nil {
+			if s.unsavedReceipts == nil {
+				s.unsavedReceipts = make(map[string]map[string]any)
+			}
+			s.unsavedReceipts[todoID] = map[string]any{
+				"revision": revision,
+				"status":   status,
+				"error":    errVal,
+			}
+			return err
+		}
+		delete(s.unsavedReceipts, todoID)
+		return nil
 	}
 	return nil
 }

@@ -7,6 +7,57 @@ const ddlIdxPersonIdentityAlias = `
 CREATE INDEX IF NOT EXISTS idx_person_identity_alias ON person_identity_aliases(alias)
 `
 
+const ddlIdxRevokedByPerson = `
+CREATE INDEX IF NOT EXISTS idx_revoked_by_person
+ON person_fact_verification(person_id, paragraph_hash)
+WHERE was_verified = 1 AND state <> 'verified'
+`
+
+const ddlIdxAttributionRetry = `
+CREATE INDEX IF NOT EXISTS idx_attribution_retry
+ON person_fact_verification(retry_at)
+WHERE state IN ('insufficient', 'conflict')
+`
+
+const ddlIdxWritebackRetry = `
+CREATE INDEX IF NOT EXISTS idx_writeback_retry
+ON person_writeback_candidates(retry_at)
+`
+
+const ddlIdxWritebackPerson = `
+CREATE INDEX IF NOT EXISTS idx_writeback_person
+ON person_writeback_candidates(person_id)
+`
+
+const ddlIdxObservedGroupPending = `
+CREATE INDEX IF NOT EXISTS idx_observed_group_pending
+ON observed_group_cursor(pending, last_message)
+`
+
+const ddlIdxPersonVerificationWork = `
+CREATE INDEX IF NOT EXISTS idx_person_verification_work
+ON person_fact_verification(state, priority DESC)
+`
+
+const ddlIdxVerificationPerson = `
+CREATE INDEX IF NOT EXISTS idx_verification_person
+ON person_fact_verification(person_id, state)
+`
+
+const ddlTrgAuditPersonVerification = `
+CREATE TRIGGER IF NOT EXISTS audit_person_verification
+AFTER UPDATE ON person_fact_verification
+WHEN OLD.state <> NEW.state OR OLD.revision <> NEW.revision OR OLD.proof <> NEW.proof OR OLD.supplement <> NEW.supplement
+BEGIN
+    INSERT INTO identity_repair_log(kind, item, previous, updated) VALUES(
+        'fact',
+        json_array(NEW.paragraph_hash, NEW.person_id, NEW.fact),
+        json_array(OLD.state, OLD.revision, OLD.proof, OLD.supplement),
+        json_array(NEW.state, NEW.revision, NEW.proof, NEW.supplement)
+    );
+END
+`
+
 // _ensure_summary_checkpoint_tables · Python L74
 const ddlIdxChatSummaryCheckpointsChat = `
 CREATE INDEX IF NOT EXISTS idx_chat_summary_checkpoints_chat
@@ -472,6 +523,23 @@ CREATE INDEX IF NOT EXISTS idx_paragraphs_temporal_effective
 ON paragraphs(COALESCE(event_time_end, event_time, event_time_start, created_at))
 WHERE is_deleted IS NULL OR is_deleted = 0
 `
+
+// ensureQueryIndexes 为来源过滤和按最近记录浏览补齐索引
+func (s *Store) ensureQueryIndexes(conn *Conn) error {
+	statements := []string{
+		"CREATE INDEX IF NOT EXISTS idx_relations_source_paragraph ON relations(source_paragraph)",
+		"CREATE INDEX IF NOT EXISTS idx_paragraphs_normalized_source_created ON paragraphs(TRIM(COALESCE(source, '')), created_at, hash)",
+		"CREATE INDEX IF NOT EXISTS idx_episodes_normalized_source ON episodes(TRIM(COALESCE(source, '')))",
+		"CREATE INDEX IF NOT EXISTS idx_entities_normalized_name ON entities(LOWER(TRIM(name)))",
+		"CREATE INDEX IF NOT EXISTS idx_entities_browse ON entities(appearance_count DESC, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_paragraphs_browse ON paragraphs(COALESCE(updated_at, created_at, 0) DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_relations_browse ON relations(COALESCE(last_reinforced, created_at, 0) DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_episodes_browse ON episodes(COALESCE(updated_at, event_time_end, created_at, 0) DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_fact_claims_browse ON fact_claims(COALESCE(updated_at, last_confirmed_at, created_at, 0) DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_profile_snapshots_updated ON person_profile_snapshots(updated_at DESC)",
+	}
+	return execAll(conn, statements...)
+}
 
 // ensureExtraPerformanceIndexes 幂等创建关系与时序热点查询索引
 func (s *Store) ensureExtraPerformanceIndexes(conn *Conn) error {

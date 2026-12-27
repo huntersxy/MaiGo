@@ -15,7 +15,10 @@ import (
 const PersonProfileClassificationRequestType = "A_Memorix.PersonProfileEvidenceClassify"
 
 // PersonProfileGenerationVersion 画像生成版本，对齐 PROFILE_GENERATION_VERSION
-const PersonProfileGenerationVersion = 3
+const PersonProfileGenerationVersion = 4
+
+// ProfileRetrievalAliasLimit 画像检索时最多采用的别名数量
+const ProfileRetrievalAliasLimit = 8
 
 // PersonProfilePersonInfo 人物主档，对齐 PersonInfo 表字段
 type PersonProfilePersonInfo struct {

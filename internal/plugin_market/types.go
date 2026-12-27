@@ -70,8 +70,9 @@ type MarketFeatures struct {
 
 // CatalogSnapshot 市场快照，metadata 保持 Python 的键集合与空值
 type CatalogSnapshot struct {
-	Meta    map[string]any
-	Plugins []PluginCatalogItem
+	Meta       map[string]any
+	Plugins    []PluginCatalogItem
+	IndexedIDs map[string]bool
 }
 
 // Source 读取快照信息源

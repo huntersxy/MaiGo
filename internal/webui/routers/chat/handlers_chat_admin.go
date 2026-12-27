@@ -4,6 +4,7 @@ import (
 	"MaiGo/internal/webui/httputil"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -30,34 +31,46 @@ func writeChatFailure(w http.ResponseWriter, status int, detail string) {
 // ---------------------------------------------------------------------------
 
 // handleChatHistory 对应 GET /api/chat/history
-// 对齐 Python src/webui/routers/chat/routes.py:1306-1319：从数据库读取，不再只读内存快照
 func (d Deps) handleChatHistory(w http.ResponseWriter, r *http.Request) {
-	limit, groupID, ok := d.chatHistoryQuery(w, r)
+	limit, _, ok := d.chatHistoryQuery(w, r)
 	if !ok {
 		return
 	}
-	messages := d.loadChatHistory(r.Context(), limit, groupID)
+	platform, targetID, chatType, status, detail := chatHistoryTarget(r)
+	if status != 0 {
+		writeChatFailure(w, status, detail)
+		return
+	}
+	messages, err := d.loadChatHistory(r.Context(), limit, platform, targetID, chatType)
+	if err != nil {
+		if errors.Is(err, errAmbiguousVirtualGroup) {
+			writeChatFailure(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeChatFailure(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "messages": messages, "total": len(messages)})
 }
 
 func (d Deps) handleChatClearHistory(w http.ResponseWriter, r *http.Request) {
-	groupID := strings.TrimSpace(r.URL.Query().Get("group_id"))
-	// 与 loadChatHistory 同口径：内聊主人落库身份是 OwnerNumericID
-	platform, targetID, chatType := chatHistoryQueryTarget(groupID)
+	platform, targetID, chatType, status, detail := chatHistoryTarget(r)
+	if status != 0 {
+		writeChatFailure(w, status, detail)
+		return
+	}
 	if d.Memory == nil {
 		writeChatFailure(w, http.StatusServiceUnavailable, "记忆管理器未初始化")
 		return
 	}
-	sessions, err := chatsession.NewManager(d.Memory.GetDB()).ResolveSessionsByTarget(r.Context(), platform, targetID, chatType)
+	sessionIDs, err := resolveHistorySessionIDs(r.Context(), d.Memory.GetDB(), platform, targetID, chatType)
 	if err != nil {
+		if errors.Is(err, errAmbiguousVirtualGroup) {
+			writeChatFailure(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeChatFailure(w, http.StatusInternalServerError, "解析聊天流失败: "+err.Error())
 		return
-	}
-	sessionIDs := make([]string, 0, len(sessions))
-	for _, record := range sessions {
-		if record.SessionID != "" {
-			sessionIDs = append(sessionIDs, record.SessionID)
-		}
 	}
 	if d.OnClearHistory != nil {
 		for _, sessionID := range sessionIDs {
@@ -274,37 +287,13 @@ func (d Deps) resolveChatTarget(ctx context.Context, platform, itemID, ruleType 
 	return map[string]any{"found": true, "session": row.response()}
 }
 
-func (d Deps) handleChatResolveTarget(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	platform := strings.TrimSpace(query.Get("platform"))
-	itemID := strings.TrimSpace(query.Get("item_id"))
-	if platform == "" || itemID == "" {
-		writeChatFailure(w, http.StatusUnprocessableEntity, "platform 与 item_id 为必填参数")
-		return
-	}
-	ruleType := query.Get("rule_type")
-	result := d.resolveChatTarget(r.Context(), platform, itemID, ruleType)
-	httputil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "found": result["found"], "session": result["session"]})
-}
-
-func (d Deps) handleChatResolveTargets(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Targets []chatResolveTarget `json:"targets"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeChatFailure(w, http.StatusUnprocessableEntity, "请求格式错误")
-		return
-	}
-	if len(body.Targets) > 200 {
-		body.Targets = body.Targets[:200]
-	}
-	results := make([]map[string]any, 0, len(body.Targets))
-	if len(body.Targets) == 0 || d.Memory == nil || d.Memory.GetDB() == nil {
-		for range body.Targets {
+func (d Deps) resolveChatTargetsBatch(ctx context.Context, targets []chatResolveTarget) []map[string]any {
+	results := make([]map[string]any, 0, len(targets))
+	if len(targets) == 0 || d.Memory == nil || d.Memory.GetDB() == nil {
+		for range targets {
 			results = append(results, map[string]any{"found": false, "session": nil})
 		}
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "results": results})
-		return
+		return results
 	}
 
 	type normalizedTarget struct {
@@ -312,10 +301,10 @@ func (d Deps) handleChatResolveTargets(w http.ResponseWriter, r *http.Request) {
 		itemID   string
 		ruleType string
 	}
-	normalized := make([]normalizedTarget, len(body.Targets))
+	normalized := make([]normalizedTarget, len(targets))
 	groupByPlatform := map[string][]string{}
 	privateByPlatform := map[string][]string{}
-	for i, target := range body.Targets {
+	for i, target := range targets {
 		platform := strings.TrimSpace(target.Platform)
 		itemID := strings.TrimSpace(target.ItemID)
 		ruleType := target.RuleType
@@ -333,7 +322,6 @@ func (d Deps) handleChatResolveTargets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx := r.Context()
 	db := d.Memory.GetDB().WithContext(ctx)
 	matched := map[string]*chatsession.Record{}
 	for platform, rawIDs := range groupByPlatform {
@@ -406,6 +394,26 @@ func (d Deps) handleChatResolveTargets(w http.ResponseWriter, r *http.Request) {
 		}
 		row := buildChatSessionRowWithLatest(rec, latestBySession[rec.SessionID], 0, 0, 0)
 		results = append(results, map[string]any{"found": true, "session": row.response()})
+	}
+	return results
+}
+
+func (d Deps) handleChatResolveTargets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Targets []chatResolveTarget `json:"targets"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeChatFailure(w, http.StatusUnprocessableEntity, "请求格式错误")
+		return
+	}
+	const batchSize = 200
+	results := make([]map[string]any, 0, len(body.Targets))
+	for start := 0; start < len(body.Targets); start += batchSize {
+		end := start + batchSize
+		if end > len(body.Targets) {
+			end = len(body.Targets)
+		}
+		results = append(results, d.resolveChatTargetsBatch(r.Context(), body.Targets[start:end])...)
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "results": results})
 }

@@ -78,6 +78,8 @@ type ModelConfig struct {
 	PriceOut     float64
 	// PricePeriods 按时段覆盖基础价格，按本地 HH:MM 判断
 	PricePeriods []ModelPricePeriod
+	// PriceExcludedDates 排除分时价格的本地日期列表（YYYY-MM-DD）
+	PriceExcludedDates []string
 
 	// ResponseFormat 结构化输出配置；nil 不发送，支持 "json_object"/"text"/"json_schema" 或完整对象
 	ResponseFormat any
@@ -90,6 +92,7 @@ type ModelPricePeriod struct {
 	PriceIn      float64
 	PriceOut     float64
 	CachePriceIn float64
+	WeekdaysOnly bool
 }
 
 const (

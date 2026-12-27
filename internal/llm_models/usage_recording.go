@@ -150,25 +150,37 @@ func (m *usageRecordingModel) innerModel() model.AgenticModel {
 }
 
 func (m *usageRecordingModel) recordSuccess(ctx context.Context, started time.Time, message *schema.AgenticMessage) {
+	if recorder := contract.AttemptRecorderFromContext(ctx); recorder != nil {
+		recorder.TakeReportedUsage()
+	}
 	var usage *schema.TokenUsage
 	var details *contract.TokenUsageDetails
 	if message != nil && message.ResponseMeta != nil {
 		usage = message.ResponseMeta.TokenUsage
 		details, _ = message.ResponseMeta.Extension.(*contract.TokenUsageDetails)
 	}
-	// 对齐 Python record_usage_to_database：仅在响应带 usage 时写 llm_usage；
-	// 调用次数与失败次数独立于 usage 上报，均写 model_call_hourly
 	m.recordModelCall(ctx, started, usage, details, nil)
 	m.recordTaskUsage(ctx, started, true)
 }
 
 func (m *usageRecordingModel) recordFailure(ctx context.Context, started time.Time, cause error) {
-	// llm_usage 不写失败；model_call_hourly 与 model_task_usage 记录失败尝试
 	var abort *contract.AbortError
 	if ctx.Err() != nil && errors.As(cause, &abort) {
 		cause = ctx.Err()
 	}
-	m.recordModelCall(ctx, started, nil, nil, cause)
+	var usage *schema.TokenUsage
+	var details *contract.TokenUsageDetails
+	priceAt := started
+	if recorder := contract.AttemptRecorderFromContext(ctx); recorder != nil {
+		if reported := recorder.TakeReportedUsage(); reported != nil && reported.Usage != nil {
+			usage = reported.Usage
+			details = reported.Details
+			if !reported.StartedAt.IsZero() {
+				priceAt = reported.StartedAt
+			}
+		}
+	}
+	m.recordModelCall(ctx, priceAt, usage, details, cause)
 	m.recordTaskUsage(ctx, started, false)
 }
 

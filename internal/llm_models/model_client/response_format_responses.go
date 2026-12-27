@@ -8,11 +8,15 @@ package model_client
 // 并把 eino-ext 包装的错误还原为 MaiBot 的异常语义（见 responses_errors.go）。
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	einoopenai "github.com/cloudwego/eino/schema/openai"
+
+	"MaiGo/internal/llm_models/contract"
 )
 
 type ResponsesResponseFormatModel struct {
@@ -42,6 +46,24 @@ func (m *ResponsesResponseFormatModel) Generate(ctx context.Context, input []*sc
 	message, err := m.inner.Generate(ctx, input, responsesDownstreamOptions(options, plan.requestOptions)...)
 	if err != nil {
 		return nil, m.snapshotFailure(recorder, started, input, items, options, plan, false, normalizeResponsesCallError(ctx, err))
+	}
+	if message != nil && message.ResponseMeta != nil {
+		if recorder != nil && message.ResponseMeta.TokenUsage != nil {
+			details, _ := message.ResponseMeta.Extension.(*contract.TokenUsageDetails)
+			recorder.SetReportedUsage(started, message.ResponseMeta.TokenUsage, details)
+		}
+		if ext := message.ResponseMeta.OpenAIExtension; ext != nil && ext.Status != "" && ext.Status != einoopenai.ResponseStatusCompleted {
+			reason := fmt.Sprintf("Responses 工具调用未完整结束，status=%s", ext.Status)
+			for _, block := range message.ContentBlocks {
+				if block != nil && block.FunctionToolCall != nil {
+					return nil, m.snapshotFailure(recorder, started, input, items, options, plan, false, &ParseError{Message: reason})
+				}
+			}
+			if message.Extra == nil {
+				message.Extra = map[string]any{}
+			}
+			message.Extra[truncationReasonExtraKey] = reason
+		}
 	}
 	message, err = normalizeTextToolCalls(message, discoveredToolInfos(items, options.Tools), ChatToolChoiceValue(options), textToolCallOccupiedIDs(items))
 	if err != nil {

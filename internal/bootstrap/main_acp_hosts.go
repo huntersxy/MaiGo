@@ -17,6 +17,7 @@ import (
 	"MaiGo/internal/core/internal_chat"
 	"MaiGo/internal/files"
 	maisaruntime "MaiGo/internal/maisaka/runtime"
+	maisactx "MaiGo/internal/maisaka/context"
 	"MaiGo/internal/platform_io"
 	"MaiGo/internal/platform_io/drivers/onebot"
 
@@ -463,9 +464,94 @@ func (h *acpAgentHost) resolveRelayImages(ctx context.Context, references []stri
 	return refs, attachments, nil
 }
 
+const maxImageFallbackScanMessages = 200
+
+// resolveChatSourceImage 在当前聊天作用域内从持久化历史回溯图片，覆盖上下文压缩后离开内存历史的消息。
+func resolveChatSourceImage(ctx context.Context, mem *memory.Manager, sessionID, reference string) ([]media.Ref, error) {
+	if mem == nil {
+		return nil, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	ref := strings.TrimSpace(reference)
+	if sessionID == "" || ref == "" {
+		return nil, nil
+	}
+	logs, err := mem.ListRecentMessagesBySessionID(ctx, sessionID, maxImageFallbackScanMessages, 0)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*memory.MessageLog, len(logs)*2)
+	for i := range logs {
+		item := &logs[i]
+		if ext := strings.TrimSpace(item.ExternalMessageID); ext != "" {
+			byID[ext] = item
+		}
+		if item.MessageID != 0 {
+			byID[strconv.FormatInt(item.MessageID, 10)] = item
+		}
+	}
+	imagesFromMsg := func(msg *memory.MessageLog, followReply bool) []media.Ref {
+		if msg == nil {
+			return nil
+		}
+		if len(msg.MediaRefs) > 0 {
+			out := make([]media.Ref, 0, len(msg.MediaRefs))
+			for _, ref := range msg.MediaRefs {
+				if strings.TrimSpace(ref.Path) != "" {
+					out = append(out, ref)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+		if !followReply || msg.ReplyTo == nil || *msg.ReplyTo == 0 || *msg.ReplyTo == msg.MessageID {
+			return nil
+		}
+		quoted := byID[strconv.FormatInt(*msg.ReplyTo, 10)]
+		if quoted == nil {
+			return nil
+		}
+		if len(quoted.MediaRefs) > 0 {
+			out := make([]media.Ref, 0, len(quoted.MediaRefs))
+			for _, ref := range quoted.MediaRefs {
+				if strings.TrimSpace(ref.Path) != "" {
+					out = append(out, ref)
+				}
+			}
+			return out
+		}
+		return nil
+	}
+	// 1) 精确消息 ID
+	if direct := byID[ref]; direct != nil {
+		return imagesFromMsg(direct, true), nil
+	}
+	// 2) 倒序扫描：展示别名或非空图片 hash
+	for i := len(logs) - 1; i >= 0; i-- {
+		msg := &logs[i]
+		msgID := strings.TrimSpace(msg.ExternalMessageID)
+		if msgID == "" && msg.MessageID != 0 {
+			msgID = strconv.FormatInt(msg.MessageID, 10)
+		}
+		if msgID != "" && maisactx.ToDisplayMessageID(msgID) == ref {
+			if imgs := imagesFromMsg(msg, true); len(imgs) > 0 {
+				return imgs, nil
+			}
+		}
+		for _, img := range imagesFromMsg(msg, false) {
+			if strings.TrimSpace(img.Hash) != "" && strings.TrimSpace(img.Hash) == ref {
+				return []media.Ref{img}, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 // acpImageResolver 把宿主能力适配成 agent.ImageResolver
 type acpImageResolver struct {
 	source    func() map[string][]media.Ref
+	fallback  func(ctx context.Context, reference string) ([]media.Ref, error)
 	workspace string
 }
 
@@ -474,6 +560,13 @@ func (r *acpImageResolver) SourceImages() map[string][]media.Ref {
 		return nil
 	}
 	return r.source()
+}
+
+func (r *acpImageResolver) ResolveFallbackImage(ctx context.Context, reference string) ([]media.Ref, error) {
+	if r == nil || r.fallback == nil {
+		return nil, nil
+	}
+	return r.fallback(ctx, reference)
 }
 
 func (r *acpImageResolver) Workspace() string {

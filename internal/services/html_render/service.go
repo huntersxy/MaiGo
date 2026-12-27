@@ -143,7 +143,7 @@ func (s *Service) releaseBrowser(browser *browserInstance, cfg Config, success b
 	}
 	restart := success && !browser.remote && cfg.RestartAfterRenderCount > 0 &&
 		s.renderCount%cfg.RestartAfterRenderCount == 0
-	if s.browser == browser && (!success || restart) {
+	if s.browser == browser && (restart || !browser.alive()) {
 		s.browser = nil
 	}
 	browser.users--

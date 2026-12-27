@@ -177,6 +177,9 @@ func (m *Manager) GetImageDescription(ctx context.Context, imageHash string, ima
 	record, err := m.store.GetByHash(ctx, hash, ImageTypeImage)
 	if err != nil {
 		zap.L().Error("查询图片描述时发生错误", zap.String("hash", hash), zap.Error(err))
+		if len(imageBytes) == 0 {
+			return "", nil
+		}
 	} else if record != nil && record.VLMProcessed && record.Description != "" {
 		return record.Description, nil
 	}

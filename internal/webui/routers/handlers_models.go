@@ -453,9 +453,9 @@ type providerConnectionResult struct {
 	HTTPStatus  *int     `json:"http_status"`
 }
 
-func (d Deps) testProviderConnection(ctx context.Context, baseURL, apiKey, clientType string, allowPrivate bool) providerConnectionResult {
+func (d Deps) testProviderConnection(ctx context.Context, options modelListOptions) providerConnectionResult {
 	result := providerConnectionResult{}
-	normalized, err := d.validateFetchURL(baseURL, allowPrivate)
+	normalized, err := d.validateFetchURL(options.BaseURL, options.AllowPrivate)
 	if err != nil {
 		message := err.Error()
 		result.Error = &message
@@ -478,12 +478,26 @@ func (d Deps) testProviderConnection(ctx context.Context, baseURL, apiKey, clien
 	result.LatencyMS = &latency
 	status := response.StatusCode
 	result.HTTPStatus = &status
-	if strings.TrimSpace(apiKey) == "" {
+	authType := strings.ToLower(strings.TrimSpace(options.AuthType))
+	if authType == "" {
+		authType = "bearer"
+	}
+	if authType == "none" {
 		return result
 	}
-	verifyURL := normalized + "/models"
-	if clientType == "anthropic" {
-		u, err := model_client.AnthropicEndpoint(normalized, "/models")
+	if strings.TrimSpace(options.APIKey) == "" {
+		return result
+	}
+	endpoint := strings.TrimSpace(options.Endpoint)
+	if endpoint == "" {
+		endpoint = "/models"
+	}
+	if !strings.HasPrefix(endpoint, "/") {
+		endpoint = "/" + endpoint
+	}
+	verifyURL := normalized + endpoint
+	if options.ClientType == "anthropic" {
+		u, err := model_client.AnthropicEndpoint(normalized, endpoint)
 		if err != nil {
 			return result
 		}
@@ -493,14 +507,48 @@ func (d Deps) testProviderConnection(ctx context.Context, baseURL, apiKey, clien
 	if err != nil {
 		return result
 	}
-	if clientType == "gemini" {
-		query := request.URL.Query()
-		query.Set("key", apiKey)
-		request.URL.RawQuery = query.Encode()
-	} else if clientType == "anthropic" {
-		model_client.ApplyAnthropicHTTPOptions(request, model_client.ModelConfig{APIKey: apiKey})
-	} else {
-		request.Header.Set("Authorization", "Bearer "+apiKey)
+	headers := map[string]string{"Content-Type": "application/json"}
+	query := request.URL.Query()
+	for key, value := range options.DefaultHeaders {
+		headers[key] = value
+	}
+	for key, value := range options.DefaultQuery {
+		query.Set(key, value)
+	}
+	if options.ClientType == "gemini" {
+		query.Set("key", options.APIKey)
+	} else if options.ClientType != "anthropic" {
+		switch authType {
+		case "query":
+			name := options.AuthQueryName
+			if name == "" {
+				name = "api_key"
+			}
+			query.Set(name, options.APIKey)
+		case "header":
+			name := options.AuthHeaderName
+			if name == "" {
+				name = "Authorization"
+			}
+			prefix := options.AuthHeaderPrefix
+			if prefix == "" {
+				prefix = "Bearer"
+			}
+			headers[name] = strings.TrimSpace(prefix + " " + options.APIKey)
+		default:
+			headers["Authorization"] = "Bearer " + options.APIKey
+		}
+	}
+	request.URL.RawQuery = query.Encode()
+	for key, value := range headers {
+		request.Header.Set(key, value)
+	}
+	if options.ClientType == "anthropic" {
+		model_client.ApplyAnthropicHTTPOptions(request, model_client.ModelConfig{
+			APIKey: options.APIKey, AuthType: authType, AuthHeaderName: options.AuthHeaderName,
+			AuthHeaderPrefix: options.AuthHeaderPrefix, AuthQueryName: options.AuthQueryName,
+			DefaultHeaders: options.DefaultHeaders, DefaultQuery: options.DefaultQuery,
+		})
 	}
 	verifyClient := &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirect}
 	verifyResponse, err := verifyClient.Do(request)
@@ -519,18 +567,6 @@ func (d Deps) testProviderConnection(ctx context.Context, baseURL, apiKey, clien
 		result.Error = &message
 	}
 	return result
-}
-
-// handleModelsTestConnection 对应 GET /api/webui/models/test-connection
-func (d Deps) handleModelsTestConnection(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	baseURL := strings.TrimSpace(query.Get("base_url"))
-	if baseURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "base_url 不能为空"})
-		return
-	}
-	result := d.testProviderConnection(r.Context(), baseURL, query.Get("api_key"), defaultString(query.Get("client_type"), "openai"), true)
-	writeJSON(w, http.StatusOK, result)
 }
 
 // handleModelsTestConnectionByName 对应 POST /api/webui/models/test-connection-by-name
@@ -582,7 +618,24 @@ func (d Deps) handleModelsTestConnectionByName(w http.ResponseWriter, r *http.Re
 	}
 	apiKey, _ := provider["api_key"].(string)
 	clientType, _ := provider["client_type"].(string)
-	result := d.testProviderConnection(r.Context(), baseURL, apiKey, defaultString(clientType, "openai"), true)
+	endpoint, _ := provider["model_list_endpoint"].(string)
+	authType, _ := provider["auth_type"].(string)
+	authHeaderName, _ := provider["auth_header_name"].(string)
+	authHeaderPrefix, _ := provider["auth_header_prefix"].(string)
+	authQueryName, _ := provider["auth_query_name"].(string)
+	result := d.testProviderConnection(r.Context(), modelListOptions{
+		BaseURL:          baseURL,
+		APIKey:           apiKey,
+		Endpoint:         endpoint,
+		ClientType:       defaultString(clientType, "openai"),
+		AuthType:         authType,
+		AuthHeaderName:   authHeaderName,
+		AuthHeaderPrefix: authHeaderPrefix,
+		AuthQueryName:    authQueryName,
+		DefaultHeaders:   stringMapFromAny(provider["default_headers"]),
+		DefaultQuery:     stringMapFromAny(provider["default_query"]),
+		AllowPrivate:     true,
+	})
 	writeJSON(w, http.StatusOK, result)
 }
 

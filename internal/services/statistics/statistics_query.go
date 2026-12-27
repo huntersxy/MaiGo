@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -277,6 +278,23 @@ func GetRecentActivity(ctx context.Context, db *gorm.DB, start, end time.Time, l
 	return out, nil
 }
 
+type dashboardFlightKey struct {
+	instanceDir string
+	hours       int
+	useCache    bool
+}
+
+type dashboardFlight struct {
+	done chan struct{}
+	data DashboardData
+	err  error
+}
+
+var (
+	dashboardFlightMu sync.Mutex
+	dashboardFlights  = map[dashboardFlightKey]*dashboardFlight{}
+)
+
 // GetDashboardStatistics 读取缓存或实时计算 WebUI 仪表盘数据
 func GetDashboardStatistics(ctx context.Context, db *gorm.DB, hours int, useCache bool, instanceDir string) (DashboardData, error) {
 	return GetDashboardStatisticsAt(ctx, db, hours, useCache, instanceDir, time.Now())
@@ -292,7 +310,38 @@ func GetDashboardStatisticsAt(ctx context.Context, db *gorm.DB, hours int, useCa
 			return data, nil
 		}
 	}
-	data, err := computeDashboardStatisticsAt(ctx, db, hours, now, UsageHourlyState{})
+	key := dashboardFlightKey{instanceDir: instanceDir, hours: hours, useCache: useCache}
+	dashboardFlightMu.Lock()
+	if flight, ok := dashboardFlights[key]; ok {
+		dashboardFlightMu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.data, flight.err
+		case <-ctx.Done():
+			return DashboardData{}, ctx.Err()
+		}
+	}
+	flight := &dashboardFlight{done: make(chan struct{})}
+	dashboardFlights[key] = flight
+	dashboardFlightMu.Unlock()
+
+	defer func() {
+		dashboardFlightMu.Lock()
+		delete(dashboardFlights, key)
+		dashboardFlightMu.Unlock()
+		close(flight.done)
+	}()
+
+	if useCache {
+		if data, ok := loadDashboardStatisticsCache(instanceDir, hours, now); ok {
+			flight.data = data
+			return data, nil
+		}
+	}
+	usageHourly := RefreshUsageHourlyWithLock(ctx, db, 2*time.Second, false)
+	data, err := computeDashboardStatisticsAt(ctx, db, hours, now, usageHourly)
+	flight.data = data
+	flight.err = err
 	if err != nil {
 		return data, err
 	}

@@ -163,6 +163,11 @@ func (s *Store) restoreFactEvidenceSnapshotOnConn(snapshot map[string]any, reaso
 		touchedClaimIDs[claimID] = struct{}{}
 	}
 
+	type evidenceIdentity struct {
+		evidenceID   string
+		evidenceType string
+	}
+	auditEvidence := make(map[string]evidenceIdentity)
 	restoredEvidenceCount := 0
 	for _, item := range evidence {
 		claimID := factStrip(factPyStrOrEmpty(item["claim_id"]))
@@ -173,17 +178,21 @@ func (s *Store) restoreFactEvidenceSnapshotOnConn(snapshot map[string]any, reaso
 		if evidenceType == "" {
 			return nil, fmt.Errorf("fact evidence snapshot 包含空证据")
 		}
+		ident := evidenceIdentity{evidenceID: evidenceID, evidenceType: evidenceType}
+		if prev, ok := auditEvidence[claimID]; !ok || ident.evidenceID < prev.evidenceID || (ident.evidenceID == prev.evidenceID && ident.evidenceType < prev.evidenceType) {
+			auditEvidence[claimID] = ident
+		}
 		stance, err := factEnumToken("stance", factPyStrOrEmpty(item["stance"]), factEvidenceStances)
 		if err != nil {
 			return nil, err
 		}
-		weight := factFloatByDefault(item["weight"], 1.0)
-		if weight == 0 {
-			weight = 1.0
+		weight := 1.0
+		if parsed := OptionalFloat(item["weight"]); parsed != nil {
+			weight = *parsed
 		}
 		weight = factClamp01(weight)
 		observed := now
-		if parsed := OptionalFloat(item["observed_at"]); parsed != nil && *parsed != 0 {
+		if parsed := OptionalFloat(item["observed_at"]); parsed != nil {
 			observed = *parsed
 		}
 		metadata := map[string]any{}
@@ -219,21 +228,8 @@ func (s *Store) restoreFactEvidenceSnapshotOnConn(snapshot map[string]any, reaso
 	}
 	sort.Strings(touched)
 	for _, claimID := range touched {
-		evidenceIDs := make([]string, 0)
-		for _, item := range evidence {
-			if factStrip(factPyStrOrEmpty(item["claim_id"])) != claimID {
-				continue
-			}
-			if evidenceID := factStrip(factPyStrOrEmpty(item["evidence_id"])); evidenceID != "" {
-				evidenceIDs = append(evidenceIDs, evidenceID)
-			}
-		}
-		sort.Strings(evidenceIDs)
-		firstEvidenceID := ""
-		if len(evidenceIDs) > 0 {
-			firstEvidenceID = evidenceIDs[0]
-		}
-		if _, err := factAppendTransition(c, &claimID, &claimID, "restore_evidence", reason, "paragraph", firstEvidenceID, now); err != nil {
+		ident := auditEvidence[claimID]
+		if _, err := factAppendTransition(c, &claimID, &claimID, "restore_evidence", reason, ident.evidenceType, ident.evidenceID, now); err != nil {
 			return nil, err
 		}
 	}

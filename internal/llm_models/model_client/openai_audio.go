@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 const openAIAudioTranscriptionsPath = "/audio/transcriptions"
@@ -126,11 +128,11 @@ func (t *openAIAudioTranscriber) Transcribe(ctx context.Context, req AudioTransc
 	if err != nil {
 		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, providerRequest, err)
 	}
-	text, err := parseAudioTranscriptionResponse(raw, deepseek)
+	text, usage, err := parseAudioTranscriptionResponse(raw, deepseek)
 	if err != nil {
 		return AudioTranscriptionResult{}, t.snapshotFailure(ctx, recorder, started, req, providerRequest, err)
 	}
-	return AudioTranscriptionResult{Text: text, Raw: raw}, nil
+	return AudioTranscriptionResult{Text: text, Usage: usage, Raw: raw}, nil
 }
 
 func (t *openAIAudioTranscriber) do(req *http.Request) ([]byte, error) {
@@ -280,24 +282,66 @@ func resolveDeepseekASREndpoint(baseURL string) string {
 	return "/v1/tools/asr"
 }
 
-func parseAudioTranscriptionResponse(raw []byte, deepseek bool) (string, error) {
+func extractTranscriptionUsage(payload map[string]any) *schema.TokenUsage {
+	if payload == nil {
+		return nil
+	}
+	rawUsage, ok := payload["usage"].(map[string]any)
+	if !ok || rawUsage == nil {
+		return nil
+	}
+	if typ, _ := rawUsage["type"].(string); typ == "duration" {
+		return nil
+	}
+	if _, hasPrompt := rawUsage["prompt_tokens"]; hasPrompt {
+		prompt, _ := IntFromAny(rawUsage["prompt_tokens"])
+		completion, _ := IntFromAny(rawUsage["completion_tokens"])
+		total, hasTotal := IntFromAny(rawUsage["total_tokens"])
+		if !hasTotal {
+			total = prompt + completion
+		}
+		return &schema.TokenUsage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: total}
+	}
+	if _, hasCompletion := rawUsage["completion_tokens"]; hasCompletion {
+		prompt, _ := IntFromAny(rawUsage["prompt_tokens"])
+		completion, _ := IntFromAny(rawUsage["completion_tokens"])
+		total, hasTotal := IntFromAny(rawUsage["total_tokens"])
+		if !hasTotal {
+			total = prompt + completion
+		}
+		return &schema.TokenUsage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: total}
+	}
+	input, hasInput := IntFromAny(rawUsage["input_tokens"])
+	output, hasOutput := IntFromAny(rawUsage["output_tokens"])
+	if !hasInput || !hasOutput {
+		return nil
+	}
+	total, hasTotal := IntFromAny(rawUsage["total_tokens"])
+	if !hasTotal {
+		total = input + output
+	}
+	return &schema.TokenUsage{PromptTokens: input, CompletionTokens: output, TotalTokens: total}
+}
+
+func parseAudioTranscriptionResponse(raw []byte, deepseek bool) (string, *schema.TokenUsage, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
-		return "", &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
+		return "", nil, &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
+		usage := extractTranscriptionUsage(payload)
 		if text, ok := payload["text"].(string); ok {
-			return text, nil
+			return text, usage, nil
 		}
 		if deepseek {
-			return "", &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
+			return "", usage, &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
 		}
-		return "", &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
+		return "", usage, &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
 	}
 	if deepseek {
-		return "", &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
+		return "", nil, &ParseError{Message: "音频转写响应解析失败，缺少文本内容。"}
 	}
 	// response_format=text 时上游直接返回纯文本
-	return trimmed, nil
+	return trimmed, nil, nil
 }

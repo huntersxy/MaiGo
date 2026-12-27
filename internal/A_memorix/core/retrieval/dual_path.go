@@ -153,6 +153,7 @@ type RetrieveOptions struct {
 	Temporal  *TemporalQueryOptions
 	EnablePPR *bool
 	Scope     *RetrievalScope
+	Policy    *KnowledgeRetrievalPolicy
 }
 
 // Retrieve 执行检索，对齐 Python 的 retrieve
@@ -185,6 +186,10 @@ func (r *DualPathRetriever) Retrieve(ctx context.Context, query string, opts *Re
 		zap.String("strategy", string(strategy)),
 		zap.Bool("relation_intent", relationIntent.Enabled),
 	)
+
+	if opts.Policy != nil {
+		return r.retrieveDualVectorPoolsWithPolicy(ctx, query, topK, opts.Temporal, relationIntent.ToMap(), requestEnablePPR, opts.Scope, opts.Policy)
+	}
 
 	if opts.Temporal != nil && strings.TrimSpace(query) == "" {
 		return r.retrieveTemporalOnly(opts.Temporal, topK, opts.Scope)

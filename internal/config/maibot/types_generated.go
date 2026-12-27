@@ -31,6 +31,8 @@ type AMemorixConfig struct {
 type AMemorixEmbeddingConfig struct {
 	ModelName               string                                `toml:"model_name,omitempty"`
 	Dimension               int                                   `toml:"dimension,omitempty"`
+	ParagraphIndexCacheMib  int                                   `toml:"paragraph_index_cache_mib,omitempty"`
+	GraphIndexCacheMib      int                                   `toml:"graph_index_cache_mib,omitempty"`
 	DimensionRequestMode    string                                `toml:"dimension_request_mode,omitempty"`
 	BatchSize               int                                   `toml:"batch_size,omitempty"`
 	MaxConcurrent           int                                   `toml:"max_concurrent,omitempty"`
@@ -150,13 +152,15 @@ type AMemorixMemoryEvolutionConfig struct {
 }
 
 type AMemorixParagraphVectorBackfillConfig struct {
-	Enabled         bool `toml:"enabled,omitempty"`
-	IntervalSeconds int  `toml:"interval_seconds,omitempty"`
-	BatchSize       int  `toml:"batch_size,omitempty"`
-	MaxRetry        int  `toml:"max_retry,omitempty"`
+	Enabled            bool `toml:"enabled,omitempty"`
+	AdaptiveScheduling bool `toml:"adaptive_scheduling,omitempty"`
+	IntervalSeconds    int  `toml:"interval_seconds,omitempty"`
+	BatchSize          int  `toml:"batch_size,omitempty"`
+	MaxRetry           int  `toml:"max_retry,omitempty"`
 }
 
 type AMemorixPersonProfileConfig struct {
+	AttributionVerificationEnabled  *bool   `toml:"attribution_verification_enabled,omitempty"`
 	Enabled                         bool    `toml:"enabled,omitempty"`
 	RefreshIntervalMinutes          int     `toml:"refresh_interval_minutes,omitempty"`
 	ActiveWindowHours               float64 `toml:"active_window_hours,omitempty"`
@@ -198,6 +202,8 @@ type AMemorixRetrievalConfig struct {
 	PprTimeoutSeconds     float64                             `toml:"ppr_timeout_seconds,omitempty"`
 	PprConcurrencyLimit   int                                 `toml:"ppr_concurrency_limit,omitempty"`
 	EnableParallel        bool                                `toml:"enable_parallel,omitempty"`
+	TopicIndexSnapshot    bool                                `toml:"topic_index_snapshot,omitempty"`
+	TopicBuildScratchDir  string                              `toml:"topic_build_scratch_dir,omitempty"`
 	Search                AMemorixRetrievalSearchConfig       `toml:"search,omitempty"`
 	Fusion                AMemorixFusionRetrievalConfig       `toml:"fusion,omitempty"`
 	RelationVectorization AMemorixRelationVectorizationConfig `toml:"relation_vectorization,omitempty"`
@@ -235,7 +241,9 @@ type AMemorixSparseRetrievalConfig struct {
 }
 
 type AMemorixStorageConfig struct {
-	DataDir string `toml:"data_dir,omitempty"`
+	DataDir                    string `toml:"data_dir,omitempty"`
+	GraphSnapshotRetention     int    `toml:"graph_snapshot_retention,omitempty"`
+	GraphSnapshotTmpMaxAgeHour int    `toml:"graph_snapshot_tmp_max_age_hours,omitempty"`
 }
 
 type AMemorixThresholdConfig struct {
@@ -698,6 +706,7 @@ type ModelInfo struct {
 	CachePriceIn       float64            `toml:"cache_price_in,omitempty"`
 	PriceOut           float64            `toml:"price_out,omitempty"`
 	PricePeriods       []ModelPricePeriod `toml:"price_periods,omitempty"`
+	PriceExcludedDates []string           `toml:"price_excluded_dates,omitempty"`
 	Temperature        any                `toml:"temperature,omitempty"`
 	SendTemperature    bool               `toml:"send_temperature,omitempty"`
 	MaxTokens          any                `toml:"max_tokens,omitempty"`
@@ -716,6 +725,7 @@ type ModelPricePeriod struct {
 	PriceIn      float64 `toml:"price_in,omitempty"`
 	PriceOut     float64 `toml:"price_out,omitempty"`
 	CachePriceIn float64 `toml:"cache_price_in,omitempty"`
+	WeekdaysOnly bool    `toml:"weekdays_only,omitempty"`
 }
 
 type ModelTaskConfig struct {

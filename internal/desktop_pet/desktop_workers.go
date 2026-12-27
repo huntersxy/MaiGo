@@ -286,7 +286,7 @@ func (s *Service) runScreenReader(ctx context.Context, generation uint64) {
 				for index, frame := range frames {
 					frameTimes[index] = frame.CapturedAt
 				}
-				s.deliverScreen(ctx, storyboard, frameTimes)
+				s.deliverScreen(ctx, storyboard, frameTimes, true)
 				timeline.Delivered()
 			}
 			deadline = now.Add(delivery)
@@ -326,25 +326,29 @@ func (s *Service) readScreenOnce(ctx context.Context) {
 		s.setScreenError(err)
 		return
 	}
-	s.deliverScreen(ctx, shot, nil)
+	s.deliverScreen(ctx, shot, nil, false)
 }
 
-func (s *Service) deliverScreen(ctx context.Context, shot DesktopScreenshot, frameTimes []string) {
+func (s *Service) deliverScreen(ctx context.Context, shot DesktopScreenshot, frameTimes []string, manageBusy bool) {
 	s.mu.Lock()
-	s.screenBusy = true
+	if manageBusy {
+		s.screenBusy = true
+	}
 	render := s.promptRenderer
 	policy := s.screenObservationPolicy
 	describe := s.screenDescriber
 	enqueue := s.screenObservationEnqueue
 	timeout := time.Duration(s.cfg.ScreenDescriptionTimeoutSeconds) * time.Second
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.screenBusy = false
-		s.mu.Unlock()
+	if manageBusy {
+		defer func() {
+			s.mu.Lock()
+			s.screenBusy = false
+			s.mu.Unlock()
+			s.publishScreenState(ctx)
+		}()
 		s.publishScreenState(ctx)
-	}()
-	s.publishScreenState(ctx)
+	}
 	if render == nil || enqueue == nil || policy == nil {
 		s.setScreenError(fmt.Errorf("桌宠桌面阅读依赖未接线"))
 		return

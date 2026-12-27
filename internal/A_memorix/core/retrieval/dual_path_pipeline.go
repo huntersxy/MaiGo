@@ -287,7 +287,11 @@ func (r *DualPathRetriever) fuseRankedListsWeightedRRF(vectorResults []Retrieval
 
 // searchParagraphsSparse 对齐 _search_paragraphs_sparse
 func (r *DualPathRetriever) searchParagraphsSparse(query string, topK int, temporal *TemporalQueryOptions, scope *RetrievalScope) ([]RetrievalResult, error) {
-	if r.sparseIndex == nil || !r.config.Sparse.Enabled {
+	return r.searchParagraphsSparseWithPolicy(query, topK, temporal, scope, nil)
+}
+
+func (r *DualPathRetriever) searchParagraphsSparseWithPolicy(query string, topK int, temporal *TemporalQueryOptions, scope *RetrievalScope, policy *KnowledgeRetrievalPolicy) ([]RetrievalResult, error) {
+	if r.sparseIndex == nil || (policy == nil && !r.config.Sparse.Enabled) {
 		return []RetrievalResult{}, nil
 	}
 	candidateK := max(topK, r.config.Sparse.CandidateK)
@@ -298,7 +302,9 @@ func (r *DualPathRetriever) searchParagraphsSparse(query string, topK int, tempo
 	} else {
 		rows = r.sparseIndex.Search(query, candidateK, nil)
 	}
-	rows = r.filterSparseParagraphRows(rows)
+	if policy == nil {
+		rows = r.filterSparseParagraphRows(rows)
+	}
 	hashValues := make([]string, 0, len(rows))
 	scores := make([]float64, 0, len(rows))
 	bm25Scores := make(map[string]float64, len(rows))

@@ -157,14 +157,22 @@ func ReplyGuidance(locale string, isGroup bool) map[string]string {
 	return guidance["zh-CN"]
 }
 
-func expressionIntentGuidance(locale string, intent map[string]any) string {
+func expressionIntentGuidance(locale string, rawIntent any) string {
+	intent, ok := rawIntent.(map[string]any)
+	if !ok || len(intent) == 0 {
+		return ""
+	}
 	templates := expressionIntentTemplates[locale]
 	if templates == nil {
 		templates = expressionIntentTemplates["zh-CN"]
 	}
+	separator := "、"
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en") {
+		separator = ", "
+	}
 	var text strings.Builder
 	for _, key := range []string{"reply_act", "focus", "tone"} {
-		value := strings.TrimSpace(stringValue(intent[key]))
+		value := formatExpressionIntentValue(intent[key], separator)
 		if value != "" {
 			text.WriteString(strings.ReplaceAll(templates[key], "{value}", value))
 		}
@@ -174,6 +182,33 @@ func expressionIntentGuidance(locale string, intent map[string]any) string {
 		guidance = strings.TrimSuffix(guidance, "，") + "。"
 	}
 	return guidance
+}
+
+func formatExpressionIntentValue(raw any, separator string) string {
+	switch value := raw.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case []string:
+		parts := make([]string, 0, len(value))
+		for _, item := range value {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		return strings.Join(parts, separator)
+	case []any:
+		parts := make([]string, 0, len(value))
+		for _, item := range value {
+			if text, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+		}
+		return strings.Join(parts, separator)
+	default:
+		return ""
+	}
 }
 
 // TranslateCreativeFixedLines 将模板中的中文固定行替换为俄语或法语；其他语言原样返回

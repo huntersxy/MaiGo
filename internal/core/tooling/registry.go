@@ -130,6 +130,7 @@ func (r *ToolRegistry) listRoutes(ctx context.Context, availability *ToolAvailab
 			spec.Metadata = make(map[string]any)
 		}
 		spec.Metadata["registry_original_name"] = originalName
+		spec.Metadata["registry_provider_name"] = entry.provider.ProviderName()
 		if _, exists := byName[originalName]; exists {
 			source := firstNonEmpty(metadataText(spec.Metadata, "server_name"), metadataText(spec.Metadata, "plugin_id"), entry.provider.ProviderName())
 			prefix := entry.provider.ProviderType() + "_" + source
@@ -207,6 +208,13 @@ func (r *ToolRegistry) Invoke(ctx context.Context, invocation ToolInvocation, ex
 			ToolName:     invocation.ToolName,
 			Success:      false,
 			ErrorMessage: "未找到工具：" + invocation.ToolName,
+		}
+	}
+	if !execution.MatchesPlannedTool(matched.spec, invocation.ToolName) {
+		return ToolExecutionResult{
+			ToolName:     invocation.ToolName,
+			Success:      false,
+			ErrorMessage: fmt.Sprintf("工具 %s 的来源或可用范围已变化，请重新查询工具。", invocation.ToolName),
 		}
 	}
 	metadata := cloneMap(invocation.Metadata)

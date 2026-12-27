@@ -19,6 +19,10 @@ func ProviderRequestID(header http.Header) string {
 }
 
 type (
+	// LLMRequestError 模型请求错误通用接口
+	LLMRequestError = contract.LLMRequestError
+	// RequestError 不可重试的请求级错误
+	RequestError = contract.RequestError
 	// HTTPStatusError Provider 返回非 2xx 状态
 	HTTPStatusError = contract.HTTPStatusError
 	// EmptyResponseError 响应体为空

@@ -780,7 +780,10 @@ func (s *Store) ReadBytes(fileRef, sessionID string, admin bool) ([]byte, error)
 		}
 		updates := map[string]any{"open_readers": nextReaders}
 		if succeeded && current.State != "deleted" {
-			updates["accessed_at"] = nowSeconds()
+			now := nowSeconds()
+			if now-current.AccessedAt >= accessRefreshIntervalSeconds {
+				updates["accessed_at"] = now
+			}
 		}
 		_ = s.db.Model(&Asset{}).Where("file_ref = ?", asset.FileRef).Updates(updates).Error
 	}()

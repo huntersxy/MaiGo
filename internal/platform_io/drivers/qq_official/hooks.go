@@ -2,6 +2,7 @@ package qq_official
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,26 @@ func deliverInbound(ctx context.Context, sink InboundSink, accountID string, mes
 	if sink == nil {
 		return false, fmt.Errorf("入站端口未接线")
 	}
+	messageID := asString(message["message_id"])
+	scene := "private"
+	target := ""
+	if info, ok := message["message_info"].(map[string]any); ok {
+		if groupInfo, ok := info["group_info"].(map[string]any); ok {
+			if gid := asString(groupInfo["group_id"]); gid != "" {
+				scene = "group"
+				target = gid
+			}
+		}
+		if target == "" {
+			if userInfo, ok := info["user_info"].(map[string]any); ok {
+				target = asString(userInfo["user_id"])
+			}
+		}
+	}
+	dedupeKey := messageID
+	if encoded, err := json.Marshal([]string{accountID, scene, target, messageID}); err == nil {
+		dedupeKey = string(encoded)
+	}
 	request := capabilities.PluginGatewayInboundRequest{
 		PluginID:          PluginID,
 		GatewayName:       GatewayName,
@@ -62,8 +83,8 @@ func deliverInbound(ctx context.Context, sink InboundSink, accountID string, mes
 		Platform:          PlatformQQ,
 		AccountID:         accountID,
 		Scope:             "",
-		ExternalMessageID: asString(message["message_id"]),
-		DedupeKey:         asString(message["message_id"]),
+		ExternalMessageID: messageID,
+		DedupeKey:         dedupeKey,
 	}
 	accepted, _, err := sink.ReceiveGatewayMessage(ctx, request, message)
 	return accepted, err
