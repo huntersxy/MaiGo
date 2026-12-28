@@ -209,6 +209,10 @@ func (s *Store) GetActivePersonIDsForEnabledSwitches(activeAfter *float64, limit
 	}
 	query += `
 		GROUP BY a.person_id
+		HAVING MAX(a.last_seen_at) > COALESCE(
+			(SELECT MAX(p.updated_at) FROM person_profile_snapshots p WHERE p.person_id = a.person_id),
+			0
+		)
 		ORDER BY last_seen DESC
 		LIMIT ?
 	`

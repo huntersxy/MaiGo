@@ -68,18 +68,21 @@ func personProfileJSONText(value any) string {
 	return text
 }
 
-// profileGenerationSignature 对齐 _profile_generation_signature
+// profileGenerationSignature 返回画像生成语义签名（不绑定具体模型列表与 token 上限，避免调参触发全量重刷）
 func (s *PersonProfileService) profileGenerationSignature() map[string]any {
-	modelSignature := map[string]any{"mode": "rule_based"}
+	mode := "rule_based"
 	if s.modelSignature != nil {
 		if custom := s.modelSignature(); len(custom) > 0 {
-			modelSignature = custom
+			if rawMode := pyStrip(pyStr(custom["mode"])); rawMode != "" {
+				mode = rawMode
+			} else {
+				mode = "llm"
+			}
 		}
 	}
 	return map[string]any{
-		"generation_version":        PersonProfileGenerationVersion,
-		"classification_max_tokens": s.profileClassificationMaxTokens(),
-		"model":                     modelSignature,
+		"generation_version": PersonProfileGenerationVersion,
+		"mode":               mode,
 	}
 }
 

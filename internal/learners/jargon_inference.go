@@ -90,7 +90,7 @@ func (m *JargonMiner) InferMeaningByID(ctx context.Context, jargonID int64) erro
 	return inf.InferMeaning(ctx, m.svc, m.SessionID, m.SessionName, jargonID)
 }
 
-// InferMeaning 三阶段推断并写库，对齐 infer_meaning
+// InferMeaning 推断黑话含义并写库（优先单次结构化调用，解析失败时回退三阶段链路）
 func (inf *MeaningInferencer) InferMeaning(ctx context.Context, svc *JargonService, sessionID, sessionName string, jargonID int64) error {
 	if inf == nil || inf.Router == nil || svc == nil || jargonID == 0 {
 		return nil
@@ -118,62 +118,105 @@ func (inf *MeaningInferencer) InferMeaning(ctx context.Context, svc *JargonServi
 		return nil
 	}
 
-	// 阶段一：结合上下文推断含义
-	withContextPrompt, err := inf.buildContextPrompt(rec.Content, contexts, previousMeaning)
-	if err != nil {
-		return err
-	}
-	firstText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "with_context", withContextPrompt)
-	if err != nil {
-		return err
-	}
-	first, ok := parseInferenceMap(firstText)
-	if !ok {
-		zap.L().Debug("黑话含义推断响应解析失败",
-			zap.String("content", rec.Content),
-			zap.String("raw", firstText))
-		return nil
-	}
-	noInfo := jargonHookBool(first["no_info"], false)
-	meaning := strings.TrimSpace(jargonHookText(first["meaning"]))
-	if noInfo || meaning == "" {
-		rec.LastInferenceCount = count
-		return svc.UpdateInference(ctx, *rec)
+	var (
+		meaning    string
+		comparison map[string]any
+		isJargon   bool
+		unifiedOK  bool
+	)
+
+	unifiedPrompt := inf.buildUnifiedPrompt(rec.Content, contexts, previousMeaning)
+	unifiedText, unifiedErr := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "unified", unifiedPrompt)
+	if unifiedErr == nil {
+		if parsed, ok := parseInferenceMap(unifiedText); ok {
+			noInfo := jargonHookBool(parsed["no_info"], false)
+			parsedMeaning := strings.TrimSpace(jargonHookText(parsed["meaning"]))
+			if noInfo {
+				rec.LastInferenceCount = count
+				return svc.UpdateInference(ctx, *rec)
+			}
+			_, hasIsSimilar := parsed["is_similar"]
+			_, hasIsJargon := parsed["is_jargon"]
+			if parsedMeaning != "" && (hasIsSimilar || hasIsJargon) {
+				meaning = parsedMeaning
+				if hasIsSimilar {
+					isSimilar := jargonHookBool(parsed["is_similar"], false)
+					isJargon = !isSimilar
+					comparison = map[string]any{
+						"is_similar":      isSimilar,
+						"reason":          strings.TrimSpace(jargonHookText(parsed["reason"])),
+						"literal_meaning": strings.TrimSpace(jargonHookText(parsed["literal_meaning"])),
+					}
+				} else {
+					isJargon = jargonHookBool(parsed["is_jargon"], false)
+					comparison = map[string]any{
+						"is_similar":      !isJargon,
+						"reason":          strings.TrimSpace(jargonHookText(parsed["reason"])),
+						"literal_meaning": strings.TrimSpace(jargonHookText(parsed["literal_meaning"])),
+					}
+				}
+				unifiedOK = true
+			}
+		}
 	}
 
-	// 阶段二：仅凭词条再推断一次
-	contentOnlyPrompt, err := inf.buildContentOnlyPrompt(rec.Content)
-	if err != nil {
-		return err
-	}
-	secondText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "content_only", contentOnlyPrompt)
-	if err != nil {
-		return err
-	}
-	second, ok := parseInferenceMap(secondText)
-	if !ok {
-		zap.L().Debug("黑话含义仅内容推断响应解析失败",
-			zap.String("content", rec.Content))
-		return nil
+	if !unifiedOK {
+		// 回退三阶段推断
+		withContextPrompt, err := inf.buildContextPrompt(rec.Content, contexts, previousMeaning)
+		if err != nil {
+			return err
+		}
+		firstText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "with_context", withContextPrompt)
+		if err != nil {
+			return err
+		}
+		first, ok := parseInferenceMap(firstText)
+		if !ok {
+			zap.L().Debug("黑话含义推断响应解析失败",
+				zap.String("content", rec.Content),
+				zap.String("raw", firstText))
+			return nil
+		}
+		noInfo := jargonHookBool(first["no_info"], false)
+		meaning = strings.TrimSpace(jargonHookText(first["meaning"]))
+		if noInfo || meaning == "" {
+			rec.LastInferenceCount = count
+			return svc.UpdateInference(ctx, *rec)
+		}
+
+		contentOnlyPrompt, err := inf.buildContentOnlyPrompt(rec.Content)
+		if err != nil {
+			return err
+		}
+		secondText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "content_only", contentOnlyPrompt)
+		if err != nil {
+			return err
+		}
+		second, ok := parseInferenceMap(secondText)
+		if !ok {
+			zap.L().Debug("黑话含义仅内容推断响应解析失败",
+				zap.String("content", rec.Content))
+			return nil
+		}
+
+		comparePrompt, err := inf.buildComparePrompt(first, second)
+		if err != nil {
+			return err
+		}
+		compareText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "compare", comparePrompt)
+		if err != nil {
+			return err
+		}
+		var okCompare bool
+		comparison, okCompare = parseInferenceMap(compareText)
+		if !okCompare {
+			zap.L().Debug("黑话含义对比推断响应解析失败",
+				zap.String("content", rec.Content))
+			return nil
+		}
+		isJargon = !jargonHookBool(comparison["is_similar"], false)
 	}
 
-	// 阶段三：对比两次推断，判断是否为黑话
-	comparePrompt, err := inf.buildComparePrompt(first, second)
-	if err != nil {
-		return err
-	}
-	compareText, err := inf.generateWithPreview(ctx, sessionID, sessionName, rec.Content, "compare", comparePrompt)
-	if err != nil {
-		return err
-	}
-	comparison, ok := parseInferenceMap(compareText)
-	if !ok {
-		zap.L().Debug("黑话含义对比推断响应解析失败",
-			zap.String("content", rec.Content))
-		return nil
-	}
-
-	isJargon := !jargonHookBool(comparison["is_similar"], false)
 	finalized := meaning
 	if !isJargon {
 		finalized = previousMeaning
@@ -214,6 +257,26 @@ func (inf *MeaningInferencer) InferMeaning(ctx context.Context, svc *JargonServi
 			zap.String("content", rec.Content))
 	}
 	return nil
+}
+
+// buildUnifiedPrompt 构造合并黑话推断与字面义对比的单次提示词（静态规则前置以复用前缀缓存）
+func (inf *MeaningInferencer) buildUnifiedPrompt(content string, contexts []string, previousMeaning string) string {
+	var b strings.Builder
+	b.WriteString("你是群聊黑话/梗分析引擎。请结合对话片段判断目标词条在群聊中的真实含义，并与该词条不看上下文时的常理字面义对比，判断它是否属于特定圈子黑话、缩写或梗。\n\n")
+	b.WriteString("要求：\n")
+	b.WriteString("1. 如果对话片段信息不足以判断词条含义，设置 no_info 为 true，meaning 为空字符串。\n")
+	b.WriteString("2. 如果可以判断含义：给出 meaning（结合上下文的简明中文含义）和 literal_meaning（脱离上下文的常见字面义）。\n")
+	b.WriteString("3. 若 meaning 与 literal_meaning 基本一致（即普通日常用语、常规人名/地名/常见词），设 is_similar 为 true；若在群聊中有特定引申义、缩写义、玩梗义或专指含义，设 is_similar 为 false。\n")
+	b.WriteString("4. 只输出一个 JSON 对象，不要输出 markdown 代码块或额外解释：\n")
+	b.WriteString(`{"no_info":false,"meaning":"...","literal_meaning":"...","is_similar":false,"reason":"简短理由"}` + "\n\n")
+	b.WriteString("当前机器人名称：" + inf.botName() + "\n")
+	b.WriteString("目标词条：" + strings.TrimSpace(content) + "\n")
+	if prev := strings.TrimSpace(previousMeaning); prev != "" {
+		b.WriteString("上一次推断的含义（仅供参考）：" + prev + "\n")
+	}
+	b.WriteString("对话片段：\n")
+	b.WriteString(formatEvidenceSegments(contexts))
+	return b.String()
 }
 
 func (inf *MeaningInferencer) promptManager() (*prompt.Manager, error) {

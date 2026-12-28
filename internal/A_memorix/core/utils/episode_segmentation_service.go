@@ -90,7 +90,8 @@ func (s *EpisodeSegmentationService) resolveModelConfig() (*ResolvedLLMModel, st
 	return nil, "unavailable"
 }
 
-// GenerationSignature 返回会影响分段输出的实现与模型配置签名
+// GenerationSignature 返回会影响分段语义的实现版本与运行模式签名
+// 不绑定具体 model_list、temperature 或 max_tokens，避免模型配置微调触发全库历史重建
 func (s *EpisodeSegmentationService) GenerationSignature() map[string]any {
 	model, selector := s.resolveModelConfig()
 	if model == nil {
@@ -100,21 +101,10 @@ func (s *EpisodeSegmentationService) GenerationSignature() map[string]any {
 			"mode":                 "unavailable",
 		}
 	}
-	modelList := make([]string, 0, len(model.TaskConfig.ModelList))
-	for _, item := range model.TaskConfig.ModelList {
-		if token := pyStrip(item); token != "" {
-			modelList = append(modelList, token)
-		}
-	}
 	return map[string]any{
 		"segmentation_version": EpisodeSegmentationVersion,
 		"selector":             selector,
 		"mode":                 "llm",
-		"task_name":            model.TaskName,
-		"selected_model_name":  model.SelectedModelName,
-		"model_list":           modelList,
-		"temperature":          model.TaskConfig.Temperature,
-		"max_tokens":           model.TaskConfig.MaxTokens,
 	}
 }
 

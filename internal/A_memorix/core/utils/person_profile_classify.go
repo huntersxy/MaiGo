@@ -4,7 +4,6 @@ package utils
 // 规则分桶保证 LLM 不可用时行为稳定，LLM 结果全部为空时回退到规则结果
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,17 +120,14 @@ func (s *PersonProfileService) classifyProfileEvidence(ctx context.Context, pers
 	return mergePersonProfileClassification(fallback, parsed), nil
 }
 
-// buildPersonProfileClassificationPrompt 对齐 _build_profile_classification_prompt
+// buildPersonProfileClassificationPrompt 构造人物画像证据分类提示词（静态规则前置以复用前缀缓存）
 func buildPersonProfileClassificationPrompt(personID string, primaryName string, aliases []string, candidates []map[string]any) string {
 	promptAliases := aliases
 	if promptAliases == nil {
 		promptAliases = []string{}
 	}
 	var builder strings.Builder
-	builder.WriteString("你要把人物画像证据归类到固定段落。只根据证据归类，不要编造。\n")
-	builder.WriteString("人物ID: " + personID + "\n")
-	builder.WriteString("主称呼: " + primaryName + "\n")
-	builder.WriteString("别名: " + personProfileJSONCompact(promptAliases) + "\n\n")
+	builder.WriteString("你要把人物画像证据归类到固定段落。只根据证据归类，不要编造。\n\n")
 	builder.WriteString("分类定义：\n")
 	builder.WriteString("- identity_settings: 稳定身份、角色、长期自我描述、重要背景。\n")
 	builder.WriteString("- relationship_settings: 与麦麦、群友、组织、作品角色等长期关系或称呼关系。\n")
@@ -145,7 +141,10 @@ func buildPersonProfileClassificationPrompt(personID string, primaryName string,
 	builder.WriteString("3. chat_summary 来源通常只能归入 recent_interactions 或 uncertain_notes。\n")
 	builder.WriteString("4. 临时状态、计划、可能、似乎、玩笑类内容不能归入 stable_facts。\n")
 	builder.WriteString("5. 只输出 JSON 对象，键为上述六类，值为字符串数组。\n\n")
-	builder.WriteString("证据列表：\n" + personProfileJSONIndent(candidates, 2))
+	builder.WriteString("人物ID: " + personID + "\n")
+	builder.WriteString("主称呼: " + primaryName + "\n")
+	builder.WriteString("别名: " + personProfileJSONCompact(promptAliases) + "\n")
+	builder.WriteString("证据列表：\n" + personProfileJSONCompact(candidates))
 	return builder.String()
 }
 
@@ -156,26 +155,6 @@ func personProfileJSONCompact(value any) string {
 		return "[]"
 	}
 	return text
-}
-
-// personProfileJSONIndent 对齐 json.dumps(value, ensure_ascii=False, indent=2)
-func personProfileJSONIndent(value any, indent int) string {
-	raw, err := pyJSONMarshal(value)
-	if err != nil {
-		return ""
-	}
-	var decoded any
-	if unmarshalErr := json.Unmarshal([]byte(raw), &decoded); unmarshalErr != nil {
-		return raw
-	}
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", strings.Repeat(" ", indent))
-	if encodeErr := encoder.Encode(decoded); encodeErr != nil {
-		return raw
-	}
-	return strings.TrimSuffix(buffer.String(), "\n")
 }
 
 // parsePersonProfileClassificationResponse 对齐 _parse_profile_classification_response 的字段语义

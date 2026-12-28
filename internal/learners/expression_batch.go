@@ -130,29 +130,50 @@ func (r *BatchRunner) applyExtractedWithSession(ctx context.Context, learner *Ex
 	// 失败路径并写审核日志，不能因为依赖未配置而静默放行
 	selfReflect := settings.ExpressionSelfReflect
 	reviewStore := DefaultExpressionReviewStore()
-	written := make([]ExpressionRecord, 0, len(filtered))
+	type pendingUpsert struct {
+		situation string
+		style     string
+	}
+	pending := make([]pendingUpsert, 0, len(filtered))
 	for _, item := range filtered {
 		situation, style, skip := emitExpressionBeforeUpsert(ctx, sessionID, item.Situation, item.Style)
 		if skip {
 			continue
 		}
+		pending = append(pending, pendingUpsert{situation: situation, style: style})
+	}
+	if len(pending) == 0 {
+		return 0, nil
+	}
+
+	var evalResults []ExpressionSuitabilityResult
+	if selfReflect {
+		evalItems := make([]ExpressionSuitabilityItem, len(pending))
+		for i, item := range pending {
+			evalItems[i] = ExpressionSuitabilityItem{Situation: item.situation, Style: item.style}
+		}
+		evalResults = CheckExpressionsSuitabilityBatch(ctx, sessionID, evalItems)
+	}
+
+	written := make([]ExpressionRecord, 0, len(pending))
+	for i, item := range pending {
 		var modifiedBy *ModifiedBy
 		if selfReflect {
-			suitable, reason, errorText := CheckExpressionSuitability(ctx, sessionID, situation, style)
+			res := evalResults[i]
 			entry := AIReviewLogInput{
 				SessionID: sessionID,
-				Situation: situation,
-				Style:     style,
-				Passed:    suitable,
-				Reason:    reason,
+				Situation: item.situation,
+				Style:     item.style,
+				Passed:    res.Suitable,
+				Reason:    res.Reason,
 				Source:    "learn_before_upsert",
 			}
-			if errorText != "" {
+			if res.ErrorText != "" {
 				entry.Passed = false
 				if strings.TrimSpace(entry.Reason) == "" {
-					entry.Reason = errorText
+					entry.Reason = res.ErrorText
 				}
-				entry.Error = errorText
+				entry.Error = res.ErrorText
 				if _, err := reviewStore.AppendAIReviewLog(entry); err != nil {
 					zap.L().Debug("表达 AI 审核日志写入失败", zap.Error(err))
 				}
@@ -161,22 +182,22 @@ func (r *BatchRunner) applyExtractedWithSession(ctx context.Context, learner *Ex
 			if _, err := reviewStore.AppendAIReviewLog(entry); err != nil {
 				zap.L().Debug("表达 AI 审核日志写入失败", zap.Error(err))
 			}
-			if !suitable {
+			if !res.Suitable {
 				continue
 			}
 			ai := ModifiedByAI
 			modifiedBy = &ai
 		}
-		saved, err := svc.recordCandidate(ctx, sessionID, situation, style, false, modifiedBy)
+		saved, err := svc.recordCandidate(ctx, sessionID, item.situation, item.style, false, modifiedBy)
 		if err != nil {
 			zap.L().Debug("表达候选写入失败（已忽略）",
 				zap.String("session_id", sessionID),
-				zap.String("situation", situation),
+				zap.String("situation", item.situation),
 				zap.Error(err))
 			continue
 		}
 		written = append(written, *saved)
-		learner.appendLearningContent(situation + " → " + style)
+		learner.appendLearningContent(item.situation + " → " + item.style)
 	}
 	svc.scheduleExpressionVectorIndex(written...)
 	return len(written), nil
