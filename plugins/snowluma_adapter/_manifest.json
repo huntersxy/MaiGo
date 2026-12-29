@@ -9,7 +9,7 @@
   "urls": { "repository": "https://github.com/huntersxy/MaiGo" },
   "plugin_type": "adapter",
   "display": { "icon": { "type": "local", "value": "assets/icon-v2.png" } },
-  "host_application": { "min_version": "1.4.4", "max_version": "1.4.99" },
+  "host_application": { "min_version": "1.4.4", "max_version": "1.5.99" },
   "sdk": { "min_version": "2.23.0", "max_version": "2.98.99" },
   "dependencies": [],
   "capabilities": [
