@@ -113,12 +113,13 @@ type ChatSummaryWritebackState struct {
 
 // ChatSummaryWritebackOptions 聊天摘要写回依赖
 type ChatSummaryWritebackOptions struct {
-	Enabled       func() bool
-	Settings      func() ChatSummaryWritebackSettings
-	Kernel        func() ChatSummaryWritebackKernel
-	CountMessages func(ctx context.Context, sessionID string, endTime *time.Time) (int64, error)
-	QueueCapacity int
-	Now           func() time.Time
+	Enabled             func() bool
+	Settings            func() ChatSummaryWritebackSettings
+	ThresholdMultiplier func(ctx context.Context, event ChatSummaryWritebackEvent) float64
+	Kernel              func() ChatSummaryWritebackKernel
+	CountMessages       func(ctx context.Context, sessionID string, endTime *time.Time) (int64, error)
+	QueueCapacity       int
+	Now                 func() time.Time
 }
 
 // ChatSummaryWritebackService 聊天摘要自动写回服务
@@ -271,12 +272,21 @@ func (s *ChatSummaryWritebackService) HandleMessage(ctx context.Context, event C
 		return nil
 	}
 	settings := s.settings()
+	effectiveThreshold := settings.MessageThreshold
+	if s.opts.ThresholdMultiplier != nil {
+		if mult := s.opts.ThresholdMultiplier(ctx, event); mult > 1.0 {
+			scaled := int(float64(effectiveThreshold)*mult + 0.5)
+			if scaled > effectiveThreshold {
+				effectiveThreshold = scaled
+			}
+		}
+	}
 	state := s.stateFor(ctx, sessionID, total)
 	pending := total - state.LastTriggerMessageCount
 	if pending < 0 {
 		pending = 0
 	}
-	if pending < settings.MessageThreshold {
+	if pending < effectiveThreshold {
 		return nil
 	}
 	contextLength := effectiveChatSummaryContextLength(settings.ContextLength, pending)

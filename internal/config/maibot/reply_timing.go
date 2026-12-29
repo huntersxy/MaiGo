@@ -98,6 +98,43 @@ func GroupTalkFrequency(rt ChatReplyTimingConfig, platform, groupID string) floa
 	return value
 }
 
+// BackgroundSpeedMultiplier 按聊天流发言频率返回后台任务（摘要/学习）的触发阈值倍率
+// 私聊与高频发言群保持 1.0x 正常速度；低频群适度放缓；不发言群（talk_value <= 0）极慢速
+func BackgroundSpeedMultiplier(rt ChatReplyTimingConfig, platform, groupID string, isGroup bool) float64 {
+	if !isGroup || strings.TrimSpace(groupID) == "" {
+		return 1.0
+	}
+	freq := GroupTalkFrequency(rt, strings.TrimSpace(platform), strings.TrimSpace(groupID))
+	switch {
+	case freq <= 0:
+		return 6.0
+	case freq < 0.05:
+		return 2.5
+	case freq < 0.2:
+		return 1.5
+	default:
+		return 1.0
+	}
+}
+
+// ScaledLearningThreshold 按群发言倍率缩放学习最小消息阈值，并限制在缓冲安全上限内
+func ScaledLearningThreshold(base int, multiplier float64, maxThreshold int) int {
+	if base < 1 {
+		base = 1
+	}
+	if multiplier < 1.0 {
+		multiplier = 1.0
+	}
+	scaled := int(float64(base)*multiplier + 0.5)
+	if scaled < base {
+		scaled = base
+	}
+	if maxThreshold > 0 && scaled > maxThreshold {
+		scaled = maxThreshold
+	}
+	return scaled
+}
+
 // PrivateTalkFrequency 私聊频率；暂停时为 0（静默消费）
 func PrivateTalkFrequency(rt ChatReplyTimingConfig, platform, userID string) float64 {
 	if privateReplyPaused(rt, platform, userID) {

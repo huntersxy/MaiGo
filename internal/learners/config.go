@@ -82,6 +82,30 @@ func (c *ChatLearningConfig) GetJargonConfig(sessionID string) (useJargon, enabl
 	return c.get(chatLearningJargon, sessionID)
 }
 
+// ResolveSessionScope 解析并缓存 session_id 对应的平台与聊天目标
+func (c *ChatLearningConfig) ResolveSessionScope(sessionID string) (LearningSessionScope, bool) {
+	if c == nil {
+		return LearningSessionScope{}, false
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return LearningSessionScope{}, false
+	}
+	reg := c.registry.Load()
+	if reg == nil {
+		return LearningSessionScope{}, false
+	}
+	directory := reg.sessionDirectory()
+	if directory == nil {
+		return LearningSessionScope{}, false
+	}
+	scope, ok, err := c.lookupScope(directory, sessionID)
+	if err != nil || !ok {
+		return LearningSessionScope{}, false
+	}
+	return scope, true
+}
+
 func (c *ChatLearningConfig) SetJargonEnabled(sessionID string, enabled bool) {
 	c.mu.Lock()
 	c.ensureMapsLocked()

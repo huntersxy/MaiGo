@@ -1224,6 +1224,19 @@ func runWorker(boot config.Bootstrap, startup *startupLifecycle, shutdownSignal 
 		Settings: func() memorywriteback.ChatSummaryWritebackSettings {
 			return memorywriteback.ChatSummaryWritebackSettingsFromInstance(instanceConfig())
 		},
+		ThresholdMultiplier: func(_ context.Context, event memorywriteback.ChatSummaryWritebackEvent) float64 {
+			cfg := instanceConfig()
+			if cfg == nil {
+				return 1.0
+			}
+			if scope, ok := learners.DefaultRegistry().ChatConfig().ResolveSessionScope(event.SessionID); ok {
+				return maibotcfg.BackgroundSpeedMultiplier(cfg.Bot.Chat.ReplyTiming, scope.Platform, scope.TargetID, scope.ChatType == "group")
+			}
+			if strings.TrimSpace(event.GroupID) != "" {
+				return maibotcfg.BackgroundSpeedMultiplier(cfg.Bot.Chat.ReplyTiming, "", event.GroupID, true)
+			}
+			return 1.0
+		},
 		Kernel: memorywriteback.CurrentChatSummaryKernel,
 		CountMessages: func(ctx context.Context, sessionID string, endTime *time.Time) (int64, error) {
 			return memoryMgr.CountMessagesBySessionID(ctx, sessionID, endTime)
