@@ -130,6 +130,9 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 	retroPeriodRegenerationRequested := false
 	geminiRegenerationRequested := false
 	upstreamRefusalRetries := 0
+	cropImagesForRefusalRetry := false
+	refusalAttempts := make([]refusalAttemptRecord, 0, 2)
+	var attemptImageStats refusalImageStats
 
 	defaultTaskName := g.defaultTaskName()
 	var responseText string
@@ -139,6 +142,9 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 	var promptPreview string
 
 	for {
+		cropImagesThisAttempt := cropImagesForRefusalRetry
+		cropImagesForRefusalRetry = false
+		attemptImageStats = refusalImageStats{}
 		hookStarted := g.now()
 		beforeRequest := g.invokeBeforeRequestHook(ctx, sessionID, filteredHistory, req, defaultTaskName, activeToolArgs, retryCount)
 		beforeRequestMS := durationMS(hookStarted, g.now())
@@ -246,7 +252,19 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			if err != nil {
 				return nil, err
 			}
-			items = limitReplyerImages(items, replyerImageLimit(attemptRequest.MaxImageNum))
+			imageLimit := replyerImageLimit(attemptRequest.MaxImageNum)
+			sourceImageCount := countReplyerImages(items)
+			if cropImagesThisAttempt {
+				items = limitReplyerImages(items, imageLimit)
+			}
+			requestImageCount := countReplyerImages(items)
+			attemptImageStats = refusalImageStats{
+				ImageLimit:        imageLimit,
+				SourceImageCount:  sourceImageCount,
+				RequestImageCount: requestImageCount,
+				TrimmedImageCount: max(sourceImageCount-requestImageCount, 0),
+				ImageCropApplied:  sourceImageCount > requestImageCount,
+			}
 			requestItems = items
 			return items, nil
 		}
@@ -325,8 +343,8 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			promptPreview = renderContextItemsPrompt(requestItems)
 		}
 
-		if refusalReason := detectUpstreamRefusal(generationResult.ResponseText()); refusalReason != "" {
-			responseText = strings.TrimSpace(generationResult.ResponseText())
+		if refusalReason, refusalText := detectUpstreamRefusalResult(generationResult); refusalReason != "" {
+			responseText = firstNonEmpty(strings.TrimSpace(generationResult.ResponseText()), strings.TrimSpace(refusalText), strings.TrimSpace(generationResult.ProviderRefusalText))
 			generationResult.GenerationAttempts = updateWorkflowAttempt(generationResult.GenerationAttempts, retryCount+1)
 			allAttempts = append(allAttempts, generationResult.GenerationAttempts...)
 			finalResult = generationResult
@@ -343,6 +361,9 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 				zap.Int("attempt", retryCount+1),
 				zap.String("hit_reason", refusalReason),
 				zap.String("raw_output", summarizeUpstreamRefusalOutput(responseText)),
+				zap.Int("source_image_count", attemptImageStats.SourceImageCount),
+				zap.Int("request_image_count", attemptImageStats.RequestImageCount),
+				zap.Int("trimmed_image_count", attemptImageStats.TrimmedImageCount),
 			}
 			if req.Target != nil {
 				logFields = append(logFields,
@@ -355,21 +376,38 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			if willRetry {
 				refusalAction = "retry"
 			}
+			refusalAttempts = append(refusalAttempts, refusalAttemptRecord{
+				Attempt:          retryCount + 1,
+				Action:           refusalAction,
+				RefusalReason:    refusalReason,
+				RefusalText:      refusalText,
+				ImageStats:       attemptImageStats,
+				ResponseID:       generationResult.ResponseID,
+				FinishReason:     generationResult.FinishReason,
+				StopReason:       generationResult.StopReason,
+				ProviderStatus:   generationResult.ProviderStatus,
+				ProviderError:    generationResult.ProviderError,
+				AssistantText:    responseText,
+				Usage:            refusalUsageMap(generationResult),
+				ProviderResponse: generationResult.ProviderResponse,
+			})
 			archivePath, archiveErr := archiveRefusalInteraction(refusalArchiveInput{
-				SessionID:     sessionID,
-				RequestID:     recorder.RequestID,
-				TraceID:       reasoningtrace.TraceID(ctx),
-				TaskName:      activeTaskName,
-				RequestType:   g.requestType(),
-				ModelName:     activeModelName,
-				Attempt:       retryCount + 1,
-				RetryCount:    retryCount,
-				Action:        refusalAction,
-				RefusalReason: refusalReason,
-				RefusalText:   generationResult.ResponseText(),
-				Request:       req,
-				RequestItems:  requestItems,
-				Generation:    generationResult,
+				SessionID:      sessionID,
+				RequestID:      recorder.RequestID,
+				TraceID:        reasoningtrace.TraceID(ctx),
+				TaskName:       activeTaskName,
+				RequestType:    g.requestType(),
+				ModelName:      activeModelName,
+				Attempt:        retryCount + 1,
+				RetryCount:     retryCount,
+				Action:         refusalAction,
+				RefusalReason:  refusalReason,
+				RefusalText:    refusalText,
+				Request:        req,
+				RequestItems:   requestItems,
+				Generation:     generationResult,
+				ImageStats:     attemptImageStats,
+				AttemptHistory: append([]refusalAttemptRecord(nil), refusalAttempts...),
 			})
 			if archiveErr != nil {
 				zap.L().Warn("保存 Replyer 上游拒答留档失败",
@@ -381,27 +419,38 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			}
 			if willRetry {
 				upstreamRefusalRetries++
-				zap.L().Warn("Replyer 命中上游模型拒答兜底文案，将重试一次", append(logFields, zap.String("action", "retry"))...)
-				retryReason := "上一次回复命中了上游模型的拒答兜底文案，不是有效回复，请忽略该文案并重新生成本次聊天回复"
+				cropImagesForRefusalRetry = true
+				zap.L().Warn("Replyer 命中上游模型拒答，将裁剪图片后重试一次", append(logFields, zap.String("action", "retry"))...)
+				retryReason := "上一次回复命中了上游模型的拒答，不是有效回复，请忽略该拒答内容并重新生成本次聊天回复"
 				retryEvents = append(retryEvents, map[string]any{
 					"attempt":                 retryCount + 1,
 					"retry_reason":            retryReason,
 					"rejected_response":       responseText,
 					"upstream_refusal_reason": refusalReason,
+					"image_limit":             attemptImageStats.ImageLimit,
+					"source_image_count":      attemptImageStats.SourceImageCount,
+					"request_image_count":     attemptImageStats.RequestImageCount,
+					"trimmed_image_count":     attemptImageStats.TrimmedImageCount,
+					"image_crop_applied":      attemptImageStats.ImageCropApplied,
 				})
-				retryReasons = append(retryReasons, "上游模型拒答兜底: "+refusalReason)
-				if constraint := BuildRetryConstraintSentence(retryReason, responseText); constraint != "" {
+				retryReasons = append(retryReasons, "上游模型拒答: "+refusalReason)
+				if constraint := BuildRetryConstraintSentence(retryReason, refusalText); constraint != "" {
 					retryConstraints = append(retryConstraints, constraint)
 				}
 				retryCount++
 				continue
 			}
-			zap.L().Warn("Replyer 命中上游模型拒答兜底文案，放弃本次回复", append(logFields, zap.String("action", "abandon"))...)
+			zap.L().Warn("Replyer 命中上游模型拒答，放弃本次回复", append(logFields, zap.String("action", "abandon"))...)
 			result.ErrorCode = "upstream_model_refusal"
-			result.ErrorMessage = "模型返回上游拒答兜底文案，已放弃本次回复。"
+			result.ErrorMessage = "模型返回上游拒答（content_filter 或兜底文案），已放弃本次回复。"
 			result.ErrorDetails = map[string]any{
-				"refusal_reason": refusalReason,
-				"raw_output":     summarizeUpstreamRefusalOutput(responseText),
+				"refusal_reason":      refusalReason,
+				"raw_output":          summarizeUpstreamRefusalOutput(responseText),
+				"image_limit":         attemptImageStats.ImageLimit,
+				"source_image_count":  attemptImageStats.SourceImageCount,
+				"request_image_count": attemptImageStats.RequestImageCount,
+				"trimmed_image_count": attemptImageStats.TrimmedImageCount,
+				"image_crop_applied":  attemptImageStats.ImageCropApplied,
 			}
 			if archivePath != "" {
 				result.ErrorDetails["refusal_archive"] = archivePath

@@ -71,8 +71,7 @@ func (b *PromptBuilder) buildReplyRequestMessages(req ReplyRequest, maiReplier b
 	}
 	var visualImages []retroVisualImage
 	if req.EnableVisualMessage {
-		history = withVisualReplyTarget(history, req.Target)
-		dialogue, images, sent := b.buildRetroVisualRequest(history, replyerImageLimit(req.MaxImageNum), req.ImageQuality)
+		dialogue, images, sent := b.buildRetroVisualRequest(history, resolveMaxImageNum(req.MaxImageNum), req.ImageQuality)
 		visualImages = images
 		// 目标消息与引用共用去掉视觉描述后的副本，不修改真实消息
 		if req.Target != nil {

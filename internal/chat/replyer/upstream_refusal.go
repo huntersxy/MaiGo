@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"MaiGo/internal/llm_models/contract"
 )
 
 var (
@@ -32,6 +34,38 @@ func detectUpstreamRefusal(text string) string {
 	compact := strings.ReplaceAll(normalized, " ", "")
 	if upstreamRefusalChinesePattern.MatchString(compact) {
 		return "chinese_canned_refusal"
+	}
+	return ""
+}
+
+// detectUpstreamRefusalResult 同时识别兜底文案与 Provider 明确返回的拒答元信息
+func detectUpstreamRefusalResult(result GenerationResult) (string, string) {
+	text := strings.TrimSpace(result.ResponseText())
+	if text == "" {
+		text = strings.TrimSpace(result.ProviderRefusalText)
+	}
+	if reason := upstreamRefusalFromMetadata(result); reason != "" {
+		return reason, text
+	}
+	if result.ProviderRefusal {
+		return "provider_refusal", text
+	}
+	if reason := detectUpstreamRefusal(text); reason != "" {
+		return reason, text
+	}
+	return "", ""
+}
+
+func upstreamRefusalFromMetadata(result GenerationResult) string {
+	finishReason := strings.TrimSpace(result.FinishReason)
+	if contract.IsContentFilterFinishReason(finishReason) {
+		return "finish_reason_content_filter"
+	}
+	if contract.IsGeminiSafetyFinishReason(finishReason) {
+		return "gemini_finish_reason_" + strings.ToLower(finishReason)
+	}
+	if contract.IsAnthropicRefusalStopReason(result.StopReason) {
+		return "stop_reason_refusal"
 	}
 	return ""
 }

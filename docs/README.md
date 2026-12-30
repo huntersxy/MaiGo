@@ -5,7 +5,7 @@
 | 任务 | 从哪里看 |
 | --- | --- |
 | 跟进 MaiBot | [版本来源与待核对项](upstream-alignment.md) · [Go 平台差异](platform-differences.md) |
-| 调整回复 | [规则断句及与上游的差异](reply-splitter.md) · [图片上限与拒答留档](replyer-refusal-archive.md) |
+| 调整回复 | [规则断句及与上游的差异](reply-splitter.md) · [拒答重试减图与拒答留档](replyer-refusal-archive.md) |
 | 修改插件 | [维护与验收规则](plugin-runtime-agents.md) · [宿主能力](plugin-capabilities.md) · [插件开发](../PLUGINS.md) |
 | 接入模型或表单 | [语音与联网格式](plugin-provider-formats.md) · [目标选择器](plugin-target-selector.md) |
 | 接入消息平台 | [适配器开发](../ADAPTERS.md) · [类型边界与实机验收](adapter-parity.md) |

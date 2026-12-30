@@ -93,6 +93,8 @@ type GenerationResult struct {
 	StopReason            string
 	ProviderStatus        string
 	ProviderError         any
+	ProviderRefusal       bool
+	ProviderRefusalText   string
 }
 
 // ResponseText 返回 Provider 正文；优先使用已解析的 output_items

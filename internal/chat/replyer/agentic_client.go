@@ -199,6 +199,9 @@ func applyProviderResponseMetadata(result *GenerationResult, response *schema.Ag
 			if ext.Error != nil {
 				result.ProviderError = ext.Error
 			}
+			if ext.IncompleteDetails != nil && ext.IncompleteDetails.Reason != "" && result.FinishReason == "" {
+				result.FinishReason = ext.IncompleteDetails.Reason
+			}
 			payload["openai_extension"] = ext
 		}
 		if ext := meta.GeminiExtension; ext != nil {
@@ -240,6 +243,36 @@ func applyProviderResponseMetadata(result *GenerationResult, response *schema.Ag
 			payload["provider_request_id"] = value
 		}
 	}
+	for _, item := range result.OutputItems {
+		if item.Type != llm.ContextItemAssistantMessage {
+			continue
+		}
+		for _, part := range item.Parts {
+			if part.Type == llm.ContextPartRefusal {
+				result.ProviderRefusal = true
+				if result.ProviderRefusalText == "" {
+					result.ProviderRefusalText = part.Refusal
+				}
+			}
+		}
+	}
+	for _, block := range response.ContentBlocks {
+		if block == nil || block.AssistantGenText == nil {
+			continue
+		}
+		if ext := block.AssistantGenText.OpenAIExtension; ext != nil && ext.Refusal != nil {
+			result.ProviderRefusal = true
+			if result.ProviderRefusalText == "" {
+				result.ProviderRefusalText = ext.Refusal.Reason
+			}
+		}
+		if refused, _ := block.Extra["provider_refusal"].(bool); refused {
+			result.ProviderRefusal = true
+			if result.ProviderRefusalText == "" {
+				result.ProviderRefusalText = block.AssistantGenText.Text
+			}
+		}
+	}
 	if result.ResponseID != "" {
 		payload["response_id"] = result.ResponseID
 	}
@@ -254,6 +287,10 @@ func applyProviderResponseMetadata(result *GenerationResult, response *schema.Ag
 	}
 	if result.ProviderError != nil {
 		payload["error"] = result.ProviderError
+	}
+	if result.ProviderRefusal {
+		payload["provider_refusal"] = true
+		payload["provider_refusal_text"] = result.ProviderRefusalText
 	}
 	payload["assistant_text"] = result.ResponseText()
 	payload["response_text"] = result.Response

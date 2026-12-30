@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"MaiGo/internal/llm_models/contract"
+
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/schema"
 	"github.com/cloudwego/eino/schema/gemini"
@@ -126,7 +128,8 @@ func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if content == "" && reasoningText == "" && len(calls) == 0 {
+	refusalResponse := contract.IsGeminiSafetyFinishReason(finishReason)
+	if content == "" && reasoningText == "" && len(calls) == 0 && !refusalResponse {
 		return nil, &EmptyResponseError{Message: "响应中既无文本内容也无工具调用"}
 	}
 
@@ -141,6 +144,12 @@ func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
 		blocks = append(blocks, geminiToolCallBlock(call, signatures[call.CallID]))
 	}
 	extra := geminiMessageSignatureExtra(signatures)
+	if c.PromptFeedback != nil && strings.TrimSpace(c.PromptFeedback.BlockReason) != "" {
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra["prompt_block_reason"] = c.PromptFeedback.BlockReason
+	}
 	if truncationReason != "" {
 		if extra == nil {
 			extra = map[string]any{}
@@ -186,6 +195,9 @@ func (c geminiStreamChunk) collect() (string, string, []*schema.FunctionToolCall
 				signatures[call.CallID] = signature
 			}
 		}
+	}
+	if c.PromptFeedback != nil && strings.TrimSpace(c.PromptFeedback.BlockReason) != "" {
+		finishReason = c.PromptFeedback.BlockReason
 	}
 	return visible.String(), reasoning.String(), calls, signatures, finishReason, nil
 }
@@ -258,6 +270,7 @@ type geminiStreamBuilder struct {
 	reasoning    strings.Builder
 	calls        []*schema.FunctionToolCall
 	finishReason string
+	promptBlock  string
 	responseID   string
 	usage        *geminiUsageMetadata
 }
@@ -280,10 +293,13 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	if chunk.ResponseID != "" {
 		b.responseID = chunk.ResponseID
 	}
+	if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" {
+		b.promptBlock = chunk.PromptFeedback.BlockReason
+	}
 
 	var blocks []*schema.ContentBlock
 	signatures := make(map[string]string)
-	chunkHasFinish := false
+	chunkHasFinish := b.promptBlock != ""
 	for _, candidate := range chunk.Candidates {
 		if candidate.FinishReason != "" {
 			b.finishReason = candidate.FinishReason
@@ -319,6 +335,10 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	if len(blocks) == 0 && chunk.UsageMetadata == nil && !chunkHasFinish {
 		return nil, false, nil
 	}
+	finishReason := b.finishReason
+	if b.promptBlock != "" {
+		finishReason = b.promptBlock
+	}
 	metaUsage := b.usage
 	if len(blocks) == 0 && chunk.UsageMetadata == nil {
 		metaUsage = nil
@@ -326,7 +346,7 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	message := &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
-		ResponseMeta:  geminiResponseMeta(metaUsage, b.finishReason, b.responseID),
+		ResponseMeta:  geminiResponseMeta(metaUsage, finishReason, b.responseID),
 		Extra:         geminiMessageSignatureExtra(signatures),
 	}
 	return message, true, nil
@@ -336,10 +356,14 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 func (b *geminiStreamBuilder) finish() error {
 	content := strings.TrimSpace(b.content.String())
 	reasoning := strings.TrimSpace(b.reasoning.String())
-	if _, err := checkGeminiToolCompletion(b.finishReason, content, len(b.calls)); err != nil {
+	finishReason := b.finishReason
+	if b.promptBlock != "" {
+		finishReason = b.promptBlock
+	}
+	if _, err := checkGeminiToolCompletion(finishReason, content, len(b.calls)); err != nil {
 		return err
 	}
-	if content == "" && reasoning == "" && len(b.calls) == 0 {
+	if content == "" && reasoning == "" && len(b.calls) == 0 && !contract.IsGeminiSafetyFinishReason(finishReason) {
 		return &EmptyResponseError{Message: "响应中既无文本内容也无工具调用"}
 	}
 	return nil

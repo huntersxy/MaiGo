@@ -34,20 +34,46 @@ var (
 )
 
 type refusalArchiveInput struct {
-	SessionID     string
-	RequestID     string
-	TraceID       string
-	TaskName      string
-	RequestType   string
-	ModelName     string
-	Attempt       int
-	RetryCount    int
-	Action        string
-	RefusalReason string
-	RefusalText   string
-	Request       ReplyRequest
-	RequestItems  []llm.ContextItem
-	Generation    GenerationResult
+	SessionID      string
+	RequestID      string
+	TraceID        string
+	TaskName       string
+	RequestType    string
+	ModelName      string
+	Attempt        int
+	RetryCount     int
+	Action         string
+	RefusalReason  string
+	RefusalText    string
+	Request        ReplyRequest
+	RequestItems   []llm.ContextItem
+	Generation     GenerationResult
+	ImageStats     refusalImageStats
+	AttemptHistory []refusalAttemptRecord
+}
+
+type refusalImageStats struct {
+	ImageLimit        int
+	SourceImageCount  int
+	RequestImageCount int
+	TrimmedImageCount int
+	ImageCropApplied  bool
+}
+
+type refusalAttemptRecord struct {
+	Attempt          int
+	Action           string
+	RefusalReason    string
+	RefusalText      string
+	ImageStats       refusalImageStats
+	ResponseID       string
+	FinishReason     string
+	StopReason       string
+	ProviderStatus   string
+	ProviderError    any
+	AssistantText    string
+	Usage            map[string]any
+	ProviderResponse map[string]any
 }
 
 func refusalArchiveRoot() string {
@@ -233,21 +259,26 @@ func buildRefusalArchivePayload(input refusalArchiveInput, now time.Time, archiv
 		"provider_response": generation.ProviderResponse,
 	}
 	requestPayload := map[string]any{
-		"kind":             "response",
-		"operation":        operation,
-		"request_type":     firstNonEmpty(input.RequestType, input.TaskName),
-		"task_name":        input.TaskName,
-		"session_id":       input.SessionID,
-		"trace_id":         input.TraceID,
-		"request_id":       input.RequestID,
-		"attempt":          input.Attempt,
-		"retry_count":      input.RetryCount,
-		"action":           input.Action,
-		"model_name":       modelName,
-		"model_identifier": modelIdentifier,
-		"provider_name":    providerName,
-		"client_type":      clientType,
-		"refusal_reason":   input.RefusalReason,
+		"kind":                "response",
+		"operation":           operation,
+		"request_type":        firstNonEmpty(input.RequestType, input.TaskName),
+		"task_name":           input.TaskName,
+		"session_id":          input.SessionID,
+		"trace_id":            input.TraceID,
+		"request_id":          input.RequestID,
+		"attempt":             input.Attempt,
+		"retry_count":         input.RetryCount,
+		"action":              input.Action,
+		"model_name":          modelName,
+		"model_identifier":    modelIdentifier,
+		"provider_name":       providerName,
+		"client_type":         clientType,
+		"refusal_reason":      input.RefusalReason,
+		"image_limit":         input.ImageStats.ImageLimit,
+		"source_image_count":  input.ImageStats.SourceImageCount,
+		"request_image_count": input.ImageStats.RequestImageCount,
+		"trimmed_image_count": input.ImageStats.TrimmedImageCount,
+		"image_crop_applied":  input.ImageStats.ImageCropApplied,
 	}
 	if target := input.Request.Target; target != nil {
 		requestPayload["reply_message_id"] = target.MessageID
@@ -264,23 +295,33 @@ func buildRefusalArchivePayload(input refusalArchiveInput, now time.Time, archiv
 		requestPayload["reply_reason"] = reason
 	}
 	metadata := map[string]any{
-		"client_type":   clientType,
-		"created_at":    createdAt,
-		"model_name":    modelName,
-		"provider_name": providerName,
-		"request_id":    input.RequestID,
-		"session_id":    input.SessionID,
-		"status":        "upstream_refusal",
-		"trace_id":      input.TraceID,
-		"updated_at":    createdAt,
+		"action":             input.Action,
+		"attempt":            input.Attempt,
+		"client_type":        clientType,
+		"created_at":         createdAt,
+		"image_crop_applied": input.ImageStats.ImageCropApplied,
+		"model_name":         modelName,
+		"provider_name":      providerName,
+		"request_id":         input.RequestID,
+		"retry_count":        input.RetryCount,
+		"session_id":         input.SessionID,
+		"status":             "upstream_refusal",
+		"trace_id":           input.TraceID,
+		"updated_at":         createdAt,
 	}
 	archivePath := filepath.Join(archiveDir, refusalArchiveFileName)
 	commandPath := filepath.ToSlash(archivePath)
+	keepImages := replyerImageLimit(input.Request.MaxImageNum)
 	commands := []string{
 		fmt.Sprintf("go run ./cmd/refusal_replay --no-images %q", commandPath),
-		fmt.Sprintf("go run ./cmd/refusal_replay --keep-images 2 %q", commandPath),
+		fmt.Sprintf("go run ./cmd/refusal_replay --keep-images %d %q", keepImages, commandPath),
 		fmt.Sprintf("go run ./cmd/refusal_replay --replace '旧文本=新文本' %q", commandPath),
 	}
+	assistantText := firstNonEmpty(generation.ResponseText(), input.RefusalText, generation.ProviderRefusalText)
+	responsePayload["assistant_text"] = assistantText
+	responsePayload["raw_text"] = assistantText
+	responsePayload["provider_refusal"] = generation.ProviderRefusal
+	responsePayload["provider_refusal_text"] = generation.ProviderRefusalText
 	return map[string]any{
 		"schema_version": 1,
 		"generator":      "MaiGo",
@@ -291,8 +332,16 @@ func buildRefusalArchivePayload(input refusalArchiveInput, now time.Time, archiv
 			"reason": input.RefusalReason,
 			"text":   input.RefusalText,
 		},
-		"request":            requestPayload,
-		"metadata":           metadata,
+		"request":  requestPayload,
+		"metadata": metadata,
+		"image_policy": map[string]any{
+			"mode":                  "refusal_retry_only",
+			"normal_path_unchanged": true,
+			"configured_max_images": replyerImageLimit(input.Request.MaxImageNum),
+			"placeholder":           replyerImageLimitPlaceholder,
+			"current_attempt":       refusalImageStatsPayload(input.ImageStats),
+		},
+		"attempt_history":    buildRefusalAttemptHistory(input.AttemptHistory),
 		"request_items":      requestItems,
 		"messages":           messages,
 		"provider_request":   refusalReplayProviderRequest(clientType, modelIdentifier, requestParameters),
@@ -307,6 +356,64 @@ func buildRefusalArchivePayload(input refusalArchiveInput, now time.Time, archiv
 			"script_path": "cmd/refusal_replay/main.go",
 		},
 	}
+}
+
+func refusalImageStatsPayload(stats refusalImageStats) map[string]any {
+	return map[string]any{
+		"image_limit":         stats.ImageLimit,
+		"source_image_count":  stats.SourceImageCount,
+		"request_image_count": stats.RequestImageCount,
+		"trimmed_image_count": stats.TrimmedImageCount,
+		"image_crop_applied":  stats.ImageCropApplied,
+	}
+}
+
+func refusalUsageMap(generation GenerationResult) map[string]any {
+	usage := map[string]any{
+		"prompt_tokens":            generation.PromptTokens,
+		"completion_tokens":        generation.CompletionTokens,
+		"total_tokens":             generation.TotalTokens,
+		"prompt_cache_hit_tokens":  generation.PromptCacheHitTokens,
+		"prompt_cache_miss_tokens": generation.PromptCacheMissTokens,
+		"prompt_cache_reported":    generation.PromptCacheReported,
+	}
+	if rawUsage, ok := generation.ProviderResponse["usage"].(map[string]any); ok {
+		for key, value := range rawUsage {
+			if _, exists := usage[key]; !exists {
+				usage[key] = value
+			}
+		}
+	}
+	return usage
+}
+
+func buildRefusalAttemptHistory(records []refusalAttemptRecord) []any {
+	history := make([]any, 0, len(records))
+	for _, record := range records {
+		entry := map[string]any{
+			"attempt":             record.Attempt,
+			"action":              record.Action,
+			"refusal_reason":      record.RefusalReason,
+			"refusal_text":        record.RefusalText,
+			"assistant_text":      record.AssistantText,
+			"response_id":         record.ResponseID,
+			"finish_reason":       record.FinishReason,
+			"stop_reason":         record.StopReason,
+			"status":              record.ProviderStatus,
+			"error":               record.ProviderError,
+			"usage":               record.Usage,
+			"image_limit":         record.ImageStats.ImageLimit,
+			"source_image_count":  record.ImageStats.SourceImageCount,
+			"request_image_count": record.ImageStats.RequestImageCount,
+			"trimmed_image_count": record.ImageStats.TrimmedImageCount,
+			"image_crop_applied":  record.ImageStats.ImageCropApplied,
+		}
+		if len(record.ProviderResponse) > 0 {
+			entry["provider_response"] = record.ProviderResponse
+		}
+		history = append(history, entry)
+	}
+	return history
 }
 
 func replayOperationForClientType(clientType string) string {
