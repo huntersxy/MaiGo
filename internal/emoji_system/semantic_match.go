@@ -86,17 +86,32 @@ func normalizeEmojiTags(tags []string) []string {
 	return out
 }
 
+func clampEmojiTags(tags []string) []string {
+	normalized := normalizeEmojiTags(tags)
+	if len(normalized) > 5 {
+		normalized = normalized[:5]
+	}
+	out := make([]string, 0, len(normalized))
+	for _, tag := range normalized {
+		runes := []rune(tag)
+		if len(runes) > 20 {
+			tag = strings.TrimSpace(string(runes[:20]))
+		}
+		if tag != "" {
+			out = append(out, tag)
+		}
+	}
+	return normalizeEmojiTags(out)
+}
+
 func validateEmojiTags(raw string) (EmojiTags, error) {
 	var tags EmojiTags
 	if err := llmjson.Unmarshal(raw, &tags); err != nil {
 		return tags, fmt.Errorf("表情分组标签不是合法 JSON: %w", err)
 	}
-	tags.EmotionTags = normalizeEmojiTags(tags.EmotionTags)
-	tags.ContentTags = normalizeEmojiTags(tags.ContentTags)
-	if len(tags.EmotionTags) > 5 {
-		return tags, fmt.Errorf("表情分组标签的 emotion_tags 最多 5 个")
-	}
-	if len(tags.ContentTags) == 0 || len(tags.ContentTags) > 5 {
+	tags.EmotionTags = clampEmojiTags(tags.EmotionTags)
+	tags.ContentTags = clampEmojiTags(tags.ContentTags)
+	if len(tags.ContentTags) == 0 {
 		return tags, fmt.Errorf("表情分组标签的 content_tags 数量必须在 1 到 5 之间")
 	}
 	return tags.ValidateUpload()
@@ -752,6 +767,12 @@ func (r *Registry) indexEmoji(ctx context.Context, emoji *Emoji, configKey strin
 			raw, err := r.AnalyzeEmojiImage(ctx, emoji, "emoji_grouped_tags")
 			if err == nil {
 				tags, err = validateEmojiTags(raw)
+				if err != nil && len(tags.ContentTags) == 0 {
+					if fallback := clampEmojiTags(NormalizeEmotionTags(emoji.Description)); len(fallback) > 0 {
+						tags.ContentTags = fallback
+						tags, err = tags.ValidateUpload()
+					}
+				}
 			}
 			if err == nil {
 				if saveErr := saveEmojiTags(emoji.FileHash, tags); saveErr != nil {

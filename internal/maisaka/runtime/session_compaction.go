@@ -198,9 +198,12 @@ func (s *Session) trimProtectionLocked() trimProtection {
 	return protection
 }
 
-// trimEntryProtected 判断待删行是否承载回执或代头
+// trimEntryProtected 判断待删行是否承载代头、群说明或未进入上下文的普通消息
 func trimEntryProtected(entry sessionEntry, protection trimProtection) bool {
-	if entry.msg == nil || entry.visibleSeq == 0 || isHeadEntry(entry.msg) {
+	if entry.msg == nil || isHeadEntry(entry.msg) {
+		return true
+	}
+	if entry.visibleSeq == 0 && !isReferenceEntry(entry.msg) && !isJargonReferenceEntry(entry.msg) && !replyer.IsExpressionHabitsMessage(entry.msg) {
 		return true
 	}
 	return entry.transcriptID != 0 && entry.transcriptID == protection.noteTranscriptID

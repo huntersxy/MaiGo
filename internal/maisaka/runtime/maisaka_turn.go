@@ -525,13 +525,18 @@ func buildMaisakaTurnVisibleIDs(initialPending []*sessionUser, turnIDs []uint, a
 	return ids
 }
 
-// markMaisakaTurnVisible 提交本批输入与轮次产出的可见水位，消费待处理队列
+// markMaisakaTurnVisible 提交本批输入、内部参考与轮次产出的可见水位，并落库参考回执
 func (a *Agent) markMaisakaTurnVisible(ctx context.Context, session *Session, pending []*sessionUser, orderedIDs []uint) {
 	if session == nil || session.memory == nil {
 		return
 	}
-	ids := make([]uint, 0, len(orderedIDs)+len(pending))
-	seen := make(map[uint]struct{}, len(orderedIDs)+len(pending))
+	tc := tools.GetToolContext(ctx)
+	extraCap := len(orderedIDs) + len(pending)
+	if tc != nil {
+		extraCap += len(tc.VisibleTranscriptIDs)
+	}
+	ids := make([]uint, 0, extraCap)
+	seen := make(map[uint]struct{}, extraCap)
 	appendUnique := func(id uint) {
 		if id == 0 {
 			return
@@ -542,6 +547,11 @@ func (a *Agent) markMaisakaTurnVisible(ctx context.Context, session *Session, pe
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
+	if tc != nil {
+		for _, id := range tc.VisibleTranscriptIDs {
+			appendUnique(id)
+		}
+	}
 	for _, id := range orderedIDs {
 		appendUnique(id)
 	}
@@ -550,13 +560,41 @@ func (a *Agent) markMaisakaTurnVisible(ctx context.Context, session *Session, pe
 			appendUnique(user.TranscriptID)
 		}
 	}
-	if len(ids) == 0 {
+	receipt := session.PendingReferenceReceipt()
+	var toolSeen map[string]string
+	if tc != nil {
+		toolSeen = tc.ReferenceSeenSnapshot()
+	}
+	for key, version := range session.PendingToolReceipts() {
+		if toolSeen == nil {
+			toolSeen = map[string]string{}
+		}
+		toolSeen[key] = version
+	}
+	if len(toolSeen) > 0 {
+		if receipt == nil {
+			receipt = &memory.ReferenceReceipt{}
+		}
+		if receipt.Tool == nil {
+			receipt.Tool = map[string]string{}
+		}
+		for key, version := range toolSeen {
+			receipt.Tool[key] = version
+		}
+	}
+	if len(ids) == 0 && receipt == nil {
 		return
 	}
-	seqs, err := session.memory.MarkVisibleAndPersistReceipts(ctx, session.kind, session.targetID, ids, nil)
+	seqs, err := session.memory.MarkVisibleAndPersistReceipts(ctx, session.kind, session.targetID, ids, receipt)
 	if err != nil {
 		zap.L().Warn("标记 Maisaka 轮次可见失败", zap.Error(err))
 		return
+	}
+	session.ClearPendingReferenceReceipt()
+	if tc != nil {
+		tc.ClearReferenceSeen()
+		tc.VisibleTranscriptIDs = nil
+		tc.InjectedArrivalSeq = 0
 	}
 	session.ApplyVisibleSeqs(seqs)
 	session.MarkInjected(maxPendingSeq(pending))
