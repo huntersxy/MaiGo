@@ -129,6 +129,7 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 	reasoningRegenerationRequested := false
 	retroPeriodRegenerationRequested := false
 	geminiRegenerationRequested := false
+	upstreamRefusalRetries := 0
 
 	defaultTaskName := g.defaultTaskName()
 	var responseText string
@@ -321,6 +322,59 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			aggregateCompletionTokens += generationResult.CompletionTokens
 			aggregateTotalTokens += generationResult.TotalTokens
 			promptPreview = renderContextItemsPrompt(requestItems)
+		}
+
+		if refusalReason := detectUpstreamRefusal(generationResult.ResponseText()); refusalReason != "" {
+			responseText = strings.TrimSpace(generationResult.ResponseText())
+			generationResult.GenerationAttempts = updateWorkflowAttempt(generationResult.GenerationAttempts, retryCount+1)
+			allAttempts = append(allAttempts, generationResult.GenerationAttempts...)
+			finalResult = generationResult
+			finalRequestItems = requestItems
+			promptPreview = renderContextItemsPrompt(requestItems)
+			result.Completion.RequestPrompt = promptPreview
+			result.RequestMessageCount = len(requestItems)
+			logFields := []zap.Field{
+				zap.String("session_id", sessionID),
+				zap.String("task", activeTaskName),
+				zap.String("model", activeModelName),
+				zap.String("request_id", recorder.RequestID),
+				zap.String("trace_id", reasoningtrace.TraceID(ctx)),
+				zap.Int("attempt", retryCount+1),
+				zap.String("hit_reason", refusalReason),
+				zap.String("raw_output", summarizeUpstreamRefusalOutput(responseText)),
+			}
+			if req.Target != nil {
+				logFields = append(logFields,
+					zap.String("target_message_id", req.Target.MessageID),
+					zap.String("platform", req.Target.Platform),
+				)
+			}
+			if upstreamRefusalRetries == 0 && retryCount < g.maxHookRetries() {
+				upstreamRefusalRetries++
+				zap.L().Warn("Replyer 命中上游模型拒答兜底文案，将重试一次", append(logFields, zap.String("action", "retry"))...)
+				retryReason := "上一次回复命中了上游模型的拒答兜底文案，不是有效回复，请忽略该文案并重新生成本次聊天回复"
+				retryEvents = append(retryEvents, map[string]any{
+					"attempt":                 retryCount + 1,
+					"retry_reason":            retryReason,
+					"rejected_response":       responseText,
+					"upstream_refusal_reason": refusalReason,
+				})
+				retryReasons = append(retryReasons, "上游模型拒答兜底: "+refusalReason)
+				if constraint := BuildRetryConstraintSentence(retryReason, responseText); constraint != "" {
+					retryConstraints = append(retryConstraints, constraint)
+				}
+				retryCount++
+				continue
+			}
+			zap.L().Warn("Replyer 命中上游模型拒答兜底文案，放弃本次回复", append(logFields, zap.String("action", "abandon"))...)
+			result.ErrorCode = "upstream_model_refusal"
+			result.ErrorMessage = "模型返回上游拒答兜底文案，已放弃本次回复。"
+			result.ErrorDetails = map[string]any{
+				"refusal_reason": refusalReason,
+				"raw_output":     summarizeUpstreamRefusalOutput(responseText),
+			}
+			responseText = ""
+			break
 		}
 
 		superActive := superCreativeMode && activePromptProfile != "mai_replier"
@@ -583,14 +637,16 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 	result.RequestMessages = finalRequestItems
 	g.persistReplyPreview(ctx, &result, sessionID, req.ReplyReason)
 	if strings.TrimSpace(responseText) == "" {
-		if result.ErrorCode != "plugin_aborted" && result.ErrorCode != "gemini_reply_format_error" {
+		if result.ErrorCode != "plugin_aborted" && result.ErrorCode != "gemini_reply_format_error" && result.ErrorCode != "upstream_model_refusal" {
 			if result.ErrorCode == "plugin_empty_response" {
 				result.ErrorMessage = "插件 Hook 将回复正文修改为空。请调整回复目标或停止本次回复，勿原样重复调用。"
 			} else {
 				result.ErrorMessage = "模型未生成回复正文。"
 			}
 		}
-		zap.L().Warn(result.ErrorMessage)
+		if result.ErrorCode != "upstream_model_refusal" {
+			zap.L().Warn(result.ErrorMessage)
+		}
 		return finalize(false)
 	}
 	result.TextFragments = []string{responseText}
