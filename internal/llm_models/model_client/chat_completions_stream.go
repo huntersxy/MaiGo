@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"MaiGo/internal/llm_models/contract"
+
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -40,6 +42,7 @@ type chatCompletionsStreamBuilder struct {
 	toolArgMode          string
 	maxTokens            *int
 	model                string
+	responseID           string
 	finishReason         string
 	usage                *chatUsage
 	content              strings.Builder
@@ -87,6 +90,9 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) error 
 	}
 	if b.model == "" && chunk.Model != "" {
 		b.model = chunk.Model
+	}
+	if b.responseID == "" && chunk.ID != "" {
+		b.responseID = chunk.ID
 	}
 	if chunk.Usage != nil {
 		b.usage = chunk.Usage
@@ -286,7 +292,10 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	}
 	msg := b.message(blocks)
 	if truncationReason != "" {
-		msg.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+		if msg.Extra == nil {
+			msg.Extra = map[string]any{}
+		}
+		msg.Extra[truncationReasonExtraKey] = truncationReason
 	}
 	message, err := normalizeTextToolCalls(msg, b.toolInfos, b.toolChoice, b.occupiedCallIDs)
 	if err != nil {
@@ -326,9 +335,24 @@ func (b *chatCompletionsStreamBuilder) buildToolCalls() ([]*schema.FunctionToolC
 }
 
 func (b *chatCompletionsStreamBuilder) message(blocks []*schema.ContentBlock) *schema.AgenticMessage {
+	extra := map[string]any{}
+	if id := strings.TrimSpace(b.responseID); id != "" {
+		extra[contract.ProviderResponseIDExtraKey] = id
+	}
+	if b.finishReason != "" {
+		extra[contract.ProviderFinishReasonExtraKey] = b.finishReason
+	}
+	if id := strings.TrimSpace(b.requestID); id != "" {
+		extra[contract.ProviderRequestIDExtraKey] = id
+	}
+	var messageExtra map[string]any
+	if len(extra) > 0 {
+		messageExtra = extra
+	}
 	return &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
 		ResponseMeta:  chatResponseMeta(b.usage),
+		Extra:         messageExtra,
 	}
 }

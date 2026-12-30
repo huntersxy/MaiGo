@@ -66,6 +66,7 @@ type geminiAPIError struct {
 
 // geminiStreamChunk 既表示非流式响应，也表示单个 SSE 分块
 type geminiStreamChunk struct {
+	ResponseID     string               `json:"responseId"`
 	Candidates     []geminiCandidate    `json:"candidates"`
 	UsageMetadata  *geminiUsageMetadata `json:"usageMetadata"`
 	Error          *geminiAPIError      `json:"error"`
@@ -149,7 +150,7 @@ func (c geminiStreamChunk) toAgenticMessage() (*schema.AgenticMessage, error) {
 	return &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
-		ResponseMeta:  geminiResponseMeta(c.UsageMetadata, finishReason),
+		ResponseMeta:  geminiResponseMeta(c.UsageMetadata, finishReason, c.ResponseID),
 		Extra:         extra,
 	}, nil
 }
@@ -224,14 +225,14 @@ func geminiToolCallBlock(call *schema.FunctionToolCall, signature string) *schem
 }
 
 // geminiResponseMeta 构造响应元信息（用量 + finishReason）
-func geminiResponseMeta(usage *geminiUsageMetadata, finishReason string) *schema.AgenticResponseMeta {
+func geminiResponseMeta(usage *geminiUsageMetadata, finishReason, responseID string) *schema.AgenticResponseMeta {
 	tokenUsage := usageFromGemini(usage)
-	if tokenUsage == nil && finishReason == "" {
+	if tokenUsage == nil && finishReason == "" && responseID == "" {
 		return nil
 	}
 	return &schema.AgenticResponseMeta{
 		TokenUsage:      tokenUsage,
-		GeminiExtension: &gemini.ResponseMetaExtension{FinishReason: finishReason},
+		GeminiExtension: &gemini.ResponseMetaExtension{ID: responseID, FinishReason: finishReason},
 	}
 }
 
@@ -257,6 +258,7 @@ type geminiStreamBuilder struct {
 	reasoning    strings.Builder
 	calls        []*schema.FunctionToolCall
 	finishReason string
+	responseID   string
 	usage        *geminiUsageMetadata
 }
 
@@ -274,6 +276,9 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	}
 	if chunk.UsageMetadata != nil {
 		b.usage = chunk.UsageMetadata
+	}
+	if chunk.ResponseID != "" {
+		b.responseID = chunk.ResponseID
 	}
 
 	var blocks []*schema.ContentBlock
@@ -321,7 +326,7 @@ func (b *geminiStreamBuilder) consume(chunk geminiStreamChunk) (*schema.AgenticM
 	message := &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
-		ResponseMeta:  geminiResponseMeta(metaUsage, b.finishReason),
+		ResponseMeta:  geminiResponseMeta(metaUsage, b.finishReason, b.responseID),
 		Extra:         geminiMessageSignatureExtra(signatures),
 	}
 	return message, true, nil

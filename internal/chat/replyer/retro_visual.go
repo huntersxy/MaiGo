@@ -112,7 +112,8 @@ func (b *PromptBuilder) buildRetroVisualRequest(history []ChatMessage, maxImages
 
 func collectRetroVisualCandidates(history []ChatMessage) []retroVisualCandidate {
 	candidates := make([]retroVisualCandidate, 0)
-	for messageIndex, message := range history {
+	for _, messageIndex := range visualCandidateOrder(history) {
+		message := history[messageIndex]
 		// 对齐 _prepare_retro_visual_history：所有 ContentContextMessage 都可携带图片
 		if len(message.Parts) > 0 {
 			for partIndex, part := range message.Parts {
@@ -204,7 +205,7 @@ func retroMessageContentWithVisual(messageIndex int, message ChatMessage, sent m
 				markers = append(markers, retroImageMarker(messageIndex, partIndex))
 				text.WriteString("[图片]")
 			} else {
-				text.WriteString(firstNonEmpty(strings.TrimSpace(part.Description), "[图片，识别中.....]"))
+				text.WriteString(firstNonEmpty(strings.TrimSpace(part.Description), "[图片已省略]"))
 			}
 		case PartEmoji:
 			if sent != nil && sent[partIndex] {

@@ -121,25 +121,10 @@ func (r *Router) NewClientForTaskWithFailoverAndModel(ctx context.Context, task 
 	if modelName == "" {
 		return r.NewClientForTaskWithFailover(ctx, task)
 	}
-	if r.file == nil && r.profiles == nil {
-		return ResolvedRoute{}, nil, fmt.Errorf("模型服务未初始化")
-	}
-
-	taskCfg := maibot.TaskConfig{}
-	effective := task
-	if r.file != nil && task != TaskWebSearch {
-		taskRes, err := ResolveTaskConfig(*r.file, task)
-		if err != nil {
-			return ResolvedRoute{}, nil, err
-		}
-		taskCfg = taskRes.Config
-		effective = taskRes.Effective
-	}
-	resolved, err := r.resolveMaiBotModel(ctx, task, effective, taskCfg, modelName)
+	resolved, err := r.ResolveModelRoute(ctx, task, modelName)
 	if err != nil {
 		return ResolvedRoute{}, nil, err
 	}
-	applyRouteTaskMetadata(&resolved, task)
 	client, err := NewClient(resolved.Config)
 	if err != nil {
 		return ResolvedRoute{}, nil, err
@@ -153,6 +138,41 @@ func (r *Router) NewClientForTaskWithFailoverAndModel(ctx context.Context, task 
 	}
 	configs := map[string]ModelConfig{modelName: resolved.Config}
 	return resolved, newFailoverModel(r, task, models, StrategyFirst, map[string]model.AgenticModel{modelName: client}, attempts, configs), nil
+}
+
+// ResolveModelRoute 按显式模型名解析路由配置，不创建客户端
+func (r *Router) ResolveModelRoute(ctx context.Context, task TaskName, modelName string) (ResolvedRoute, error) {
+	if r == nil {
+		return ResolvedRoute{}, fmt.Errorf("模型服务未初始化")
+	}
+	task, err := NormalizeTaskName(string(task))
+	if err != nil {
+		return ResolvedRoute{}, err
+	}
+	modelName = trimTask(modelName)
+	if modelName == "" {
+		return r.Resolve(ctx, task)
+	}
+	if r.file == nil && r.profiles == nil {
+		return ResolvedRoute{}, fmt.Errorf("模型服务未初始化")
+	}
+
+	taskCfg := maibot.TaskConfig{}
+	effective := task
+	if r.file != nil && task != TaskWebSearch {
+		taskRes, err := ResolveTaskConfig(*r.file, task)
+		if err != nil {
+			return ResolvedRoute{}, err
+		}
+		taskCfg = taskRes.Config
+		effective = taskRes.Effective
+	}
+	resolved, err := r.resolveMaiBotModel(ctx, task, effective, taskCfg, modelName)
+	if err != nil {
+		return ResolvedRoute{}, err
+	}
+	applyRouteTaskMetadata(&resolved, task)
+	return resolved, nil
 }
 
 // fallbackClientForTask 创建单模型回退客户端，并补上失败切换层提供的 413/data URI 图片压缩重试

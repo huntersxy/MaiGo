@@ -246,6 +246,7 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			if err != nil {
 				return nil, err
 			}
+			items = limitReplyerImages(items, replyerImageLimit(attemptRequest.MaxImageNum))
 			requestItems = items
 			return items, nil
 		}
@@ -349,7 +350,36 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 					zap.String("platform", req.Target.Platform),
 				)
 			}
-			if upstreamRefusalRetries == 0 && retryCount < g.maxHookRetries() {
+			willRetry := upstreamRefusalRetries == 0 && retryCount < g.maxHookRetries()
+			refusalAction := "abandon"
+			if willRetry {
+				refusalAction = "retry"
+			}
+			archivePath, archiveErr := archiveRefusalInteraction(refusalArchiveInput{
+				SessionID:     sessionID,
+				RequestID:     recorder.RequestID,
+				TraceID:       reasoningtrace.TraceID(ctx),
+				TaskName:      activeTaskName,
+				RequestType:   g.requestType(),
+				ModelName:     activeModelName,
+				Attempt:       retryCount + 1,
+				RetryCount:    retryCount,
+				Action:        refusalAction,
+				RefusalReason: refusalReason,
+				RefusalText:   generationResult.ResponseText(),
+				Request:       req,
+				RequestItems:  requestItems,
+				Generation:    generationResult,
+			})
+			if archiveErr != nil {
+				zap.L().Warn("保存 Replyer 上游拒答留档失败",
+					zap.String("request_id", recorder.RequestID),
+					zap.String("action", refusalAction),
+					zap.Error(archiveErr))
+			} else if archivePath != "" {
+				logFields = append(logFields, zap.String("refusal_archive", archivePath))
+			}
+			if willRetry {
 				upstreamRefusalRetries++
 				zap.L().Warn("Replyer 命中上游模型拒答兜底文案，将重试一次", append(logFields, zap.String("action", "retry"))...)
 				retryReason := "上一次回复命中了上游模型的拒答兜底文案，不是有效回复，请忽略该文案并重新生成本次聊天回复"
@@ -372,6 +402,9 @@ func (g *ReplyGenerator) GenerateReplyWithContext(ctx context.Context, req Reply
 			result.ErrorDetails = map[string]any{
 				"refusal_reason": refusalReason,
 				"raw_output":     summarizeUpstreamRefusalOutput(responseText),
+			}
+			if archivePath != "" {
+				result.ErrorDetails["refusal_archive"] = archivePath
 			}
 			responseText = ""
 			break

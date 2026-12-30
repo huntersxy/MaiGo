@@ -37,6 +37,7 @@ const (
 
 // chatCompletionResponse 非流式响应
 type chatCompletionResponse struct {
+	ID      string                 `json:"id"`
 	Model   string                 `json:"model"`
 	Choices []chatCompletionChoice `json:"choices"`
 	Usage   *chatUsage             `json:"usage"`
@@ -44,6 +45,7 @@ type chatCompletionResponse struct {
 
 // chatCompletionChunk 流式事件
 type chatCompletionChunk struct {
+	ID      string                 `json:"id"`
 	Model   string                 `json:"model"`
 	Choices []chatCompletionChoice `json:"choices"`
 	Usage   *chatUsage             `json:"usage"`
@@ -279,8 +281,18 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int, record
 		ContentBlocks: blocks,
 		ResponseMeta:  chatResponseMeta(response.Usage),
 	}
+	extra := map[string]any{}
+	if id := strings.TrimSpace(response.ID); id != "" {
+		extra[contract.ProviderResponseIDExtraKey] = id
+	}
+	if choice.FinishReason != "" {
+		extra[contract.ProviderFinishReasonExtraKey] = choice.FinishReason
+	}
 	if truncationReason != "" {
-		out.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+		extra[truncationReasonExtraKey] = truncationReason
+	}
+	if len(extra) > 0 {
+		out.Extra = extra
 	}
 	return out, nil
 }

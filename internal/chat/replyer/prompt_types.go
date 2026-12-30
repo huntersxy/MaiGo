@@ -84,6 +84,7 @@ type ChatMessage struct {
 // ReplyTarget 本次回复的目标消息
 type ReplyTarget struct {
 	MessageID  string
+	Timestamp  time.Time
 	SenderName string
 	SenderID   string
 	Platform   string

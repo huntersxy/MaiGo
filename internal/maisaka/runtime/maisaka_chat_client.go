@@ -783,6 +783,7 @@ func replyerTarget(target *maisaka.ContextMessage) *replyer.ReplyTarget {
 	parts := replyerMessageParts(*target)
 	return &replyer.ReplyTarget{
 		MessageID:  target.MessageID,
+		Timestamp:  target.Timestamp,
 		SenderName: firstNonEmptyString(target.MetadataString("sender_name"), target.MetadataString("nickname"), target.UserID),
 		SenderID:   target.UserID,
 		Platform:   target.Platform,

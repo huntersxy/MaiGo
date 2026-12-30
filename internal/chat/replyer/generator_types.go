@@ -51,6 +51,8 @@ type ModelInfo struct {
 	APIProvider     string
 	MaxTokens       int
 	Temperature     *float64
+	ProviderDetails map[string]any
+	ModelDetails    map[string]any
 }
 
 // GenerationOptions 对齐 LLMGenerationOptions 的 replyer 子集
@@ -83,6 +85,14 @@ type GenerationResult struct {
 	PromptCacheReported   bool
 	ProviderResponse      map[string]any
 	WireProtocol          string
+	ModelIdentifier       string
+	ProviderDetails       map[string]any
+	ModelDetails          map[string]any
+	ResponseID            string
+	FinishReason          string
+	StopReason            string
+	ProviderStatus        string
+	ProviderError         any
 }
 
 // ResponseText 返回 Provider 正文；优先使用已解析的 output_items
@@ -111,6 +121,10 @@ type ContextFactory func(ctx context.Context, modelInfo *ModelInfo) ([]llm.Conte
 type LLMClient interface {
 	TaskName() string
 	GenerateResponseWithContext(ctx context.Context, factory ContextFactory, options GenerationOptions) (GenerationResult, error)
+}
+
+type ModelRuntimeDetailsProvider interface {
+	ModelRuntimeDetails(ctx context.Context, modelName string) (providerDetails, modelDetails map[string]any, ok bool)
 }
 
 // LLMClientFactory 按 task 构造客户端，对齐 Python self._llm_client_cls(...)
