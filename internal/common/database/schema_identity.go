@@ -37,6 +37,7 @@ func EnsurePlatformIdentitySchema(db *gorm.DB) error {
 			"CREATE INDEX IF NOT EXISTS idx_message_logs_platform_identity ON mai_messages(platform,account_id,external_target_id)",
 			"CREATE INDEX IF NOT EXISTS idx_mai_messages_scope_user_time ON mai_messages(conversation_kind, target_id, user_id, timestamp)",
 			"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_msg_id ON mai_messages(session_id, message_id)",
+			"CREATE INDEX IF NOT EXISTS idx_mai_messages_session_id_id ON mai_messages(session_id, id)",
 		}
 		if !isSQLite {
 			indexes = append(indexes,

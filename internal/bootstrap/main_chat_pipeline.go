@@ -204,6 +204,8 @@ func (p *chatRuntimePipeline) HandlePluginMessage(ctx context.Context, payload m
 	return p.Handle(ctx, msg)
 }
 
+const inboundPreprocessTimeout = 30 * time.Second
+
 // Handle 处理一条 Agent 入站消息：先补图片描述，再走统一接收链与心流校验。
 func (p *chatRuntimePipeline) Handle(ctx context.Context, msg *onebot.ConversationMessage) error {
 	if p == nil || msg == nil {
@@ -218,6 +220,10 @@ func (p *chatRuntimePipeline) Handle(ctx context.Context, msg *onebot.Conversati
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 入站传输连接断开或 RPC 超时不应中止已收到消息的数据库预处理。
+	preprocessCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboundPreprocessTimeout)
+	defer cancel()
+	ctx = preprocessCtx
 	if p.people != nil {
 		state, err := p.people.IdentityState(ctx)
 		if err != nil {

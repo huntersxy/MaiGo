@@ -130,7 +130,7 @@ func (r *Registry) ObserveIdentityAsync(ctx context.Context, obs IdentityObserva
 		return
 	}
 	go func() {
-		observeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		observeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		_, _ = r.ObserveIdentity(observeCtx, obs)
 	}()

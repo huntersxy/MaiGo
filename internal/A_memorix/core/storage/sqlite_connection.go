@@ -17,16 +17,27 @@ import (
 	"MaiGo/internal/common/database/sqlite"
 )
 
-var dbWriteVersions sync.Map
+var (
+	dbWriteVersions sync.Map
+	dbWriteMutexes  sync.Map
+)
 
-func writeVersionCounterForPath(path string) *atomic.Uint64 {
+func normalizedDBPathKey(path string) (string, bool) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" || trimmed == ":memory:" || strings.HasPrefix(strings.ToLower(trimmed), "file::memory:") {
-		return &atomic.Uint64{}
+		return "", false
 	}
 	key := filepath.Clean(trimmed)
 	if abs, err := filepath.Abs(key); err == nil {
 		key = abs
+	}
+	return key, true
+}
+
+func writeVersionCounterForPath(path string) *atomic.Uint64 {
+	key, ok := normalizedDBPathKey(path)
+	if !ok {
+		return &atomic.Uint64{}
 	}
 	if existing, ok := dbWriteVersions.Load(key); ok {
 		return existing.(*atomic.Uint64)
@@ -34,6 +45,35 @@ func writeVersionCounterForPath(path string) *atomic.Uint64 {
 	counter := &atomic.Uint64{}
 	actual, _ := dbWriteVersions.LoadOrStore(key, counter)
 	return actual.(*atomic.Uint64)
+}
+
+func writeMutexForPath(path string) *sync.Mutex {
+	key, ok := normalizedDBPathKey(path)
+	if !ok {
+		return &sync.Mutex{}
+	}
+	if existing, ok := dbWriteMutexes.Load(key); ok {
+		return existing.(*sync.Mutex)
+	}
+	mu := &sync.Mutex{}
+	actual, _ := dbWriteMutexes.LoadOrStore(key, mu)
+	return actual.(*sync.Mutex)
+}
+
+func isSelectStatement(query string) bool {
+	trimmed := strings.TrimSpace(query)
+	if len(trimmed) < 6 {
+		return false
+	}
+	var prefix [6]byte
+	for i := 0; i < len(prefix); i++ {
+		c := trimmed[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		prefix[i] = c
+	}
+	return string(prefix[:]) == "SELECT"
 }
 
 func isReadOnlyExecStatement(query string) bool {
@@ -106,6 +146,8 @@ type Conn struct {
 	session      *sql.Conn
 	state        *managedState
 	writeVersion *atomic.Uint64
+	writeMu      *sync.Mutex
+	holdsWriteMu bool
 	closed       bool
 }
 
@@ -137,6 +179,7 @@ func newConnWithVersion(path string, timeout time.Duration, writeVersion *atomic
 	if writeVersion == nil {
 		writeVersion = writeVersionCounterForPath(path)
 	}
+	writeMu := writeMutexForPath(path)
 	db, err := sqlite.Open(path,
 		fmt.Sprintf("busy_timeout(%d)", timeout.Milliseconds()),
 		"journal_mode(WAL)", "synchronous(NORMAL)", fmt.Sprintf("cache_size(-%d)", cacheKiB),
@@ -151,7 +194,7 @@ func newConnWithVersion(path string, timeout time.Duration, writeVersion *atomic
 		_ = db.Close()
 		return nil, err
 	}
-	return &Conn{db: db, writeVersion: writeVersion}, nil
+	return &Conn{db: db, writeVersion: writeVersion, writeMu: writeMu}, nil
 }
 
 // Commit 受管事务中为空操作，对齐 Python 延迟提交
@@ -290,6 +333,11 @@ func (c *Conn) exec(query string, args ...any) (sql.Result, error) {
 	if c.session != nil {
 		res, err = c.session.ExecContext(context.Background(), query, args...)
 	} else {
+		needsWriteLock := c.writeMu != nil && !isReadOnlyExecStatement(query) && !isSelectStatement(query)
+		if needsWriteLock {
+			c.writeMu.Lock()
+			defer c.writeMu.Unlock()
+		}
 		res, err = c.db.Exec(query, args...)
 	}
 	if err == nil {
@@ -307,6 +355,11 @@ func (c *Conn) ExecContext(ctx context.Context, query string, args ...any) (sql.
 	if c.session != nil {
 		res, err = c.session.ExecContext(ctx, query, args...)
 	} else {
+		needsWriteLock := c.writeMu != nil && !isReadOnlyExecStatement(query) && !isSelectStatement(query)
+		if needsWriteLock {
+			c.writeMu.Lock()
+			defer c.writeMu.Unlock()
+		}
 		res, err = c.db.ExecContext(ctx, query, args...)
 	}
 	if err == nil {

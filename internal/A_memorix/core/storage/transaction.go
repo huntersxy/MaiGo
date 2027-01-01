@@ -50,8 +50,16 @@ func beginScope(c *Conn, immediate bool) (*Tx, error) {
 		}
 		return tx, nil
 	}
+	holdsWriteMu := false
+	if immediate && c.writeMu != nil {
+		c.writeMu.Lock()
+		holdsWriteMu = true
+	}
 	session, err := c.db.Conn(context.Background())
 	if err != nil {
+		if holdsWriteMu {
+			c.writeMu.Unlock()
+		}
 		return nil, err
 	}
 	stmt := "BEGIN"
@@ -60,9 +68,19 @@ func beginScope(c *Conn, immediate bool) (*Tx, error) {
 	}
 	if _, err := session.ExecContext(context.Background(), stmt); err != nil {
 		_ = session.Close()
+		if holdsWriteMu {
+			c.writeMu.Unlock()
+		}
 		return nil, err
 	}
-	view := &Conn{db: c.db, session: session, state: newManagedState(), writeVersion: c.writeVersion}
+	view := &Conn{
+		db:           c.db,
+		session:      session,
+		state:        newManagedState(),
+		writeVersion: c.writeVersion,
+		writeMu:      c.writeMu,
+		holdsWriteMu: holdsWriteMu,
+	}
 	view.state.inTx = true
 	return &Tx{conn: view}, nil
 }
@@ -114,6 +132,10 @@ func closeTop(tx *Tx, commit bool) error {
 		view.setInTx(false)
 	}
 	closeErr := view.session.Close()
+	if view.holdsWriteMu && view.writeMu != nil {
+		view.holdsWriteMu = false
+		view.writeMu.Unlock()
+	}
 	if execErr != nil {
 		return execErr
 	}

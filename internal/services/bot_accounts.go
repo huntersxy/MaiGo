@@ -15,7 +15,17 @@ const (
 	BotAccountSourceReady   = "ready"
 	BotAccountSourceInbound = "inbound"
 	WebUIBotUserID          = "self"
+
+	botAccountInboundRefreshInterval = time.Minute
 )
+
+type botAccountHeartbeat struct {
+	at          time.Time
+	source      string
+	adapterID   string
+	pluginID    string
+	gatewayName string
+}
 
 var localPlatformBotIDs = map[string]string{
 	"bot_console": "__maibot_console_bot__",
@@ -84,11 +94,12 @@ type BotAccountService struct {
 	config BotAccountConfigSource
 	online func(platform string) []string
 
-	initialized bool
-	enabled     map[string]map[string]struct{}
-	disabled    map[string]map[string]struct{}
-	observed    map[string]struct{}
-	volatile    map[string]map[string]struct{}
+	initialized   bool
+	enabled       map[string]map[string]struct{}
+	disabled      map[string]map[string]struct{}
+	observed      map[string]struct{}
+	volatile      map[string]map[string]struct{}
+	lastPersisted map[string]map[string]botAccountHeartbeat
 	// warnedUnconfigured 记录已提示过的平台，对齐 Python _warned_unconfigured_platforms
 	warnedUnconfigured map[string]struct{}
 }
@@ -98,6 +109,7 @@ func NewBotAccountService(repo BotAccountRepository, config BotAccountConfigSour
 		repo: repo, config: config,
 		enabled: map[string]map[string]struct{}{}, disabled: map[string]map[string]struct{}{},
 		observed: map[string]struct{}{}, volatile: map[string]map[string]struct{}{},
+		lastPersisted:      map[string]map[string]botAccountHeartbeat{},
 		warnedUnconfigured: map[string]struct{}{},
 	}
 }
@@ -371,6 +383,25 @@ func (s *BotAccountService) RecordAdapterAccount(ctx context.Context, identity A
 		return BotAccountRecordResult{}, err
 	}
 	now := time.Now()
+	adapterID := strings.TrimSpace(identity.AdapterID)
+	pluginID := strings.TrimSpace(identity.PluginID)
+	gatewayName := strings.TrimSpace(identity.GatewayName)
+	if source == BotAccountSourceInbound {
+		s.mu.RLock()
+		hb, hasHB := s.lastPersisted[platform][accountID]
+		_, isVolatile := s.volatile[platform][accountID]
+		_, isDisabled := s.disabled[platform][accountID]
+		_, isEnabled := s.enabled[platform][accountID]
+		s.mu.RUnlock()
+		if hasHB && !isVolatile && (isEnabled || isDisabled) &&
+			hb.source == source &&
+			hb.adapterID == adapterID &&
+			hb.pluginID == pluginID &&
+			hb.gatewayName == gatewayName &&
+			now.Sub(hb.at) < botAccountInboundRefreshInterval {
+			return BotAccountRecordResult{Persisted: true, Enabled: !isDisabled}, nil
+		}
+	}
 	repository := s.repo
 	var account *BotPlatformAccount
 	var dbErr error
@@ -384,9 +415,9 @@ func (s *BotAccountService) RecordAdapterAccount(ctx context.Context, identity A
 			}
 			account.LastSeenAt = now
 			account.LastSource = source
-			account.LastAdapterID = stringPtrOrNil(identity.AdapterID)
-			account.LastPluginID = stringPtrOrNil(identity.PluginID)
-			account.LastGatewayName = stringPtrOrNil(identity.GatewayName)
+			account.LastAdapterID = stringPtrOrNil(adapterID)
+			account.LastPluginID = stringPtrOrNil(pluginID)
+			account.LastGatewayName = stringPtrOrNil(gatewayName)
 			dbErr = repository.Save(ctx, account)
 		}
 	}
@@ -410,6 +441,19 @@ func (s *BotAccountService) RecordAdapterAccount(ctx context.Context, identity A
 		return BotAccountRecordResult{Persisted: false, Enabled: !disabled}, nil
 	}
 	deleteSet(s.volatile[platform], accountID)
+	if s.lastPersisted == nil {
+		s.lastPersisted = map[string]map[string]botAccountHeartbeat{}
+	}
+	if s.lastPersisted[platform] == nil {
+		s.lastPersisted[platform] = map[string]botAccountHeartbeat{}
+	}
+	s.lastPersisted[platform][accountID] = botAccountHeartbeat{
+		at:          now,
+		source:      source,
+		adapterID:   adapterID,
+		pluginID:    pluginID,
+		gatewayName: gatewayName,
+	}
 	if account != nil && account.Disabled {
 		if s.disabled[platform] == nil {
 			s.disabled[platform] = map[string]struct{}{}
@@ -557,11 +601,15 @@ func (s *BotAccountService) DeleteByID(ctx context.Context, id uint64) error {
 	deleteSet(s.enabled[platform], accountID)
 	deleteSet(s.disabled[platform], accountID)
 	deleteSet(s.volatile[platform], accountID)
+	if s.lastPersisted[platform] != nil {
+		delete(s.lastPersisted[platform], accountID)
+	}
 	if len(remaining) == 0 && len(s.volatile[platform]) == 0 {
 		delete(s.observed, platform)
 		delete(s.enabled, platform)
 		delete(s.disabled, platform)
 		delete(s.volatile, platform)
+		delete(s.lastPersisted, platform)
 	}
 	return nil
 }
@@ -577,6 +625,7 @@ func (s *BotAccountService) ResetCacheForTest() {
 	s.disabled = map[string]map[string]struct{}{}
 	s.observed = map[string]struct{}{}
 	s.volatile = map[string]map[string]struct{}{}
+	s.lastPersisted = map[string]map[string]botAccountHeartbeat{}
 }
 
 var defaultBotAccountService = NewBotAccountService(nil, nil)
