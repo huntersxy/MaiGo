@@ -853,6 +853,8 @@ func cycleEndForPauseTool(pauseToolName string) CycleEnd {
 		return CycleEnd{Reason: CycleEndToolStopAfterExec, Detail: "插件工具请求在当前批次执行完成后结束 Planner，并等待新消息。"}
 	case CycleEndReplyUnconfirmed:
 		return CycleEnd{Reason: CycleEndReplyUnconfirmed, Detail: "回复投递未确认，结束本轮思考。"}
+	case CycleEndReplySendFailed:
+		return CycleEnd{Reason: CycleEndReplySendFailed, Detail: "回复发送失败（出站/适配器错误），结束本轮思考。"}
 	case "wait:end":
 		return CycleEnd{Reason: CycleEndPlannerNoTool, Detail: "暂时不行动，等待新消息"}
 	case "wait":
@@ -1024,6 +1026,10 @@ func (e *ReasoningEngine) replyFromPlannerContent(ctx context.Context, content s
 		state.CycleEnd = cycleEndForPauseTool(CycleEndReplyUnconfirmed)
 		return
 	}
+	if result.ReplyDeliveryFailed() {
+		state.CycleEnd = cycleEndForPauseTool(CycleEndReplySendFailed)
+		return
+	}
 	if state.Response.PrivateScreen {
 		state.CycleEnd = CycleEnd{Reason: "planner_reply_failed", Detail: "回复失败，已结束本轮思考。"}
 		return
@@ -1094,6 +1100,7 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 	}
 	replyPause := ""
 	var deliveryUnconfirmed bool
+	var deliveryFailed bool
 	var replyWaitSeconds *int
 	replyPauseCallID := ""
 	if len(toolCalls) > 0 {
@@ -1119,6 +1126,8 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		isUnexpandedTool := !runtime.IsActionToolCurrentlyAvailable(call.Name)
 		if deliveryUnconfirmed {
 			result = ToolExecutionResult{ToolName: call.Name, Message: "前面的回复投递未确认，已结束本轮，此工具未执行。"}
+		} else if deliveryFailed {
+			result = ToolExecutionResult{ToolName: call.Name, Message: "前面的回复发送失败（出站/适配器错误），已结束本轮，此工具未执行。"}
 		} else if replyPause != "" {
 			// 同批调用都必须有回执，但回复要求结束后不能再执行其余工具
 			result = ToolExecutionResult{
@@ -1177,9 +1186,11 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		e.appendToolResultMediaMessages(call, result)
 		summaries = append(summaries, summary)
 		monitorResults = append(monitorResults, buildToolMonitorResult(call, invocation, result, runtime.CurrentActionToolSpec(call.Name), float64(duration), summary))
+		prevDeliveryStop := deliveryUnconfirmed || deliveryFailed
 		deliveryUnconfirmed = deliveryUnconfirmed || result.ReplyDeliveryUnconfirmed()
+		deliveryFailed = deliveryFailed || result.ReplyDeliveryFailed()
 		nextID := nextCallID(toolCalls, index)
-		if replyPause != "" || deliveryUnconfirmed {
+		if replyPause != "" || deliveryUnconfirmed || deliveryFailed {
 			nextID = ""
 		}
 		runtime.emitPlannerProgress(cycleDetail, state, monitorResults, nextID)
@@ -1206,8 +1217,15 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 				}
 			}
 		}
-		if !result.Success && call.Name == "reply" && !deliveryUnconfirmed {
-			zap.L().Warn(runtime.logPrefix + " 回复工具未生成可见消息，将继续下一轮循环")
+		if !result.Success && call.Name == "reply" && !prevDeliveryStop {
+			switch {
+			case result.ReplyDeliveryFailed():
+				zap.L().Warn(runtime.logPrefix+" 回复发送失败（出站/适配器错误），将结束本轮循环", zap.String("reason", result.Message))
+			case result.ReplySendFailed():
+				zap.L().Warn(runtime.logPrefix + " 回复正文已生成但发送失败，将继续下一轮循环")
+			default:
+				zap.L().Warn(runtime.logPrefix + " 回复工具未生成可见消息，将继续下一轮循环")
+			}
 		}
 		if result.Success && result.StopAfterExecution {
 			shouldStopAfterExecution = true
@@ -1243,6 +1261,12 @@ func (e *ReasoningEngine) handleToolCalls(ctx context.Context, toolCalls []ToolC
 		runtime.resetConsecutiveWaitCount(CycleEndReplyUnconfirmed)
 		runtime.EnterStopState()
 		return true, CycleEndReplyUnconfirmed, summaries, monitorResults
+	}
+	if deliveryFailed {
+		runtime.EndPlannerContinuation()
+		runtime.resetConsecutiveWaitCount(CycleEndReplySendFailed)
+		runtime.EnterStopState()
+		return true, CycleEndReplySendFailed, summaries, monitorResults
 	}
 	if replyPause != "" {
 		if replyWaitSeconds == nil {

@@ -162,6 +162,16 @@ func (r ToolExecutionResult) ReplyDeliveryUnconfirmed() bool {
 	return r.ToolName == "reply" && unconfirmed
 }
 
+func (r ToolExecutionResult) ReplyDeliveryFailed() bool {
+	failed, _ := r.Metadata["delivery_failed"].(bool)
+	return r.ToolName == "reply" && failed
+}
+
+func (r ToolExecutionResult) ReplySendFailed() bool {
+	failed, _ := r.Metadata["send_failed"].(bool)
+	return r.ToolName == "reply" && failed
+}
+
 // GetHistoryContent 对齐 Python ToolExecutionResult.get_history_content
 func (r ToolExecutionResult) GetHistoryContent() string {
 	if content := strings.TrimSpace(r.Content); content != "" {
@@ -340,6 +350,7 @@ const (
 	CycleEndToolPauseWait     = "tool_pause:wait"
 	CycleEndToolStopAfterExec = "tool_stop_after_execution"
 	CycleEndReplyUnconfirmed  = "reply_delivery_unconfirmed"
+	CycleEndReplySendFailed   = "reply_delivery_failed"
 	CycleEndMaxRounds         = "max_internal_rounds"
 	CycleEndError             = "engine_error"
 )

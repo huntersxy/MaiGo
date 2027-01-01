@@ -495,6 +495,10 @@ func (g *GroupRuntime) executeTools(ctx context.Context, response maisaka.ChatRe
 			item["delivery_unconfirmed"] = true
 			paused = true
 		}
+		if result.ReplyDeliveryFailed() {
+			item["delivery_failed"] = true
+			paused = true
+		}
 		monitor = append(monitor, item)
 		_ = g.Checkpoint(ctx)
 		pauseExecution, _ := result.Metadata["pause_execution"].(bool)
@@ -553,6 +557,10 @@ func (g *GroupRuntime) emitResponse(eventType string, response maisaka.ChatRespo
 		for _, item := range tools {
 			if item["delivery_unconfirmed"] == true {
 				endReason = maisaka.CycleEndReplyUnconfirmed
+				break
+			}
+			if item["delivery_failed"] == true {
+				endReason = maisaka.CycleEndReplySendFailed
 				break
 			}
 		}

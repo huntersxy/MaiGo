@@ -7,9 +7,15 @@ import (
 	"time"
 )
 
-const DeliveryUnconfirmedKey = "delivery_unconfirmed"
+const (
+	DeliveryUnconfirmedKey = "delivery_unconfirmed"
+	DeliveryFailedKey      = "delivery_failed"
+)
 
-var ErrDeliveryUnconfirmed = errors.New("消息投递未确认")
+var (
+	ErrDeliveryUnconfirmed = errors.New("消息投递未确认")
+	ErrDeliveryFailed      = errors.New("平台出站投递失败")
+)
 
 // DriverKind 底层收发驱动类型，对齐 MaiBot platform_io.types.DriverKind
 type DriverKind string

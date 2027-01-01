@@ -440,6 +440,8 @@ func (e *AgentReplyExecutor) ReplyFromContent(ctx context.Context, content strin
 		result := maisaka.ToolExecutionResult{Success: false, ToolName: "reply", Message: err.Error()}
 		if errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
 			result.Metadata = map[string]any{platformio.DeliveryUnconfirmedKey: true}
+		} else if errors.Is(err, platformio.ErrDeliveryFailed) {
+			result.Metadata = map[string]any{platformio.DeliveryFailedKey: true}
 		}
 		return result
 	}

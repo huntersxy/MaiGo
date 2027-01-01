@@ -318,6 +318,12 @@ func maisakaReplyMetadata(output map[string]any) map[string]any {
 	if maisakaBoolValue(output["delivery_unconfirmed"]) {
 		metadata["delivery_unconfirmed"] = true
 	}
+	if maisakaBoolValue(output["delivery_failed"]) {
+		metadata["delivery_failed"] = true
+	}
+	if maisakaBoolValue(output["send_failed"]) {
+		metadata["send_failed"] = true
+	}
 	if status := maisakaStringValue(output["emoji_attachment_status"]); status != "" {
 		metadata["emoji_attachment_status"] = status
 	}

@@ -161,6 +161,7 @@ type ReplyOutput struct {
 	// SendFailed 正文生成成功但发送失败，失败分支需要保留 structured_content
 	SendFailed          bool `json:"send_failed,omitempty"`
 	DeliveryUnconfirmed bool `json:"delivery_unconfirmed,omitempty"`
+	DeliveryFailed      bool `json:"delivery_failed,omitempty"`
 	// SentMessageIDs 已送达消息编号，对齐 Python reply_metadata.sent_message_ids
 	SentMessageIDs []string `json:"sent_message_ids,omitempty"`
 	// QuoteProbability 引用抽样概率，对齐 Python reply_metadata.quote_probability
@@ -341,7 +342,7 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	if voiceMode == VoiceModeOnly {
 		if err := sendReplyVoiceOnly(ctx, content, replyTo); err != nil {
 			out := &ReplyOutput{Content: content, ReplyTo: replyTo, MsgID: input.MsgID, SetQuote: replyTo != 0}
-			if out.markDeliveryUnconfirmed(err) {
+			if out.markDeliveryUnconfirmed(err) || out.markDeliveryFailed(err) {
 				return out, nil
 			}
 			if !maisaka.RecordSupplementFailure(ctx, "语音附件") {
@@ -380,7 +381,7 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	if !outcome.Sent {
 		// 对齐 Python reply 发送失败分支：正文已生成但发送失败时保留 structured_content
 		out.Success = false
-		if !out.DeliveryUnconfirmed {
+		if !out.DeliveryUnconfirmed && !out.DeliveryFailed {
 			out.Message = "可见回复生成成功，但发送失败。"
 		}
 		out.SendFailed = true
@@ -394,7 +395,7 @@ func replyFunc(ctx context.Context, input *ReplyInput) (any, error) {
 	}
 	if voiceMode == VoiceModeWithText {
 		if err := sendReplyVoiceWithText(ctx, content); err != nil {
-			if out.markDeliveryUnconfirmed(err) {
+			if out.markDeliveryUnconfirmed(err) || out.markDeliveryFailed(err) {
 				return out, nil
 			}
 			if !maisaka.RecordSupplementFailure(ctx, "语音附件") {
@@ -413,6 +414,17 @@ func (out *ReplyOutput) markDeliveryUnconfirmed(err error) bool {
 	out.SendFailed = true
 	out.DeliveryUnconfirmed = true
 	out.Message = "回复投递未确认，本轮不自动重发：" + err.Error()
+	return true
+}
+
+func (out *ReplyOutput) markDeliveryFailed(err error) bool {
+	if !errors.Is(err, platformio.ErrDeliveryFailed) {
+		return false
+	}
+	out.Success = false
+	out.SendFailed = true
+	out.DeliveryFailed = true
+	out.Message = "回复发送失败，本轮不再重试：" + err.Error()
 	return true
 }
 
@@ -473,7 +485,7 @@ func sendReplyContent(ctx context.Context, content string, replyTo int64, mentio
 	outcome := ReplySendOutcome{SetQuote: replyTo != 0, EffectiveSetQuote: replyTo != 0, Sent: true}
 	if tc == nil || tc.ReplySendCallback == nil {
 		if _, err := speakContent(ctx, content, replyTo, mentions); err != nil {
-			if out.markDeliveryUnconfirmed(err) {
+			if out.markDeliveryUnconfirmed(err) || out.markDeliveryFailed(err) {
 				outcome.Sent = false
 				return out, outcome, nil
 			}
@@ -484,7 +496,7 @@ func sendReplyContent(ctx context.Context, content string, replyTo int64, mentio
 		return out, outcome, nil
 	}
 	result, err := tc.ReplySendCallback(ctx, tc.TargetID, content, replyTo, mentions)
-	if err != nil && !out.markDeliveryUnconfirmed(err) {
+	if err != nil && !out.markDeliveryUnconfirmed(err) && !out.markDeliveryFailed(err) {
 		return nil, ReplySendOutcome{}, err
 	}
 	outcome = result

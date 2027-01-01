@@ -118,7 +118,7 @@ func (a *Agent) sendConversationMessage(
 			}
 		}
 	}
-	return 0, "", 0, fmt.Errorf("没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接")
+	return 0, "", 0, fmt.Errorf("%w: 没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接", platformio.ErrDeliveryFailed)
 }
 
 // sendConversationImage 群聊/私聊图片或表情包出站：已绑定 qq 发送路由时走 Platform IO
@@ -151,7 +151,7 @@ func (a *Agent) sendConversationImage(
 			}
 		}
 	}
-	return 0, "", 0, fmt.Errorf("没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接")
+	return 0, "", 0, fmt.Errorf("%w: 没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接", platformio.ErrDeliveryFailed)
 }
 
 // SendFileToConversation 群聊/私聊文件出站：优先 Platform IO，否则直调 OneBot 上传接口
@@ -184,7 +184,7 @@ func (a *Agent) SendFileToConversation(
 			}
 		}
 	}
-	return 0, 0, fmt.Errorf("没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接")
+	return 0, 0, fmt.Errorf("%w: 没有可用的平台发送适配器，请先在适配器管理中启用对应平台连接", platformio.ErrDeliveryFailed)
 }
 
 func (a *Agent) sendFileViaPlatformIO(
@@ -280,8 +280,8 @@ func syntheticOutboundMessageID(route resolvedPlatformRoute) int64 {
 }
 
 func platformRouteUnavailableError(route resolvedPlatformRoute) error {
-	return fmt.Errorf("未找到平台发送适配器: platform=%s account=%s scope=%s target=%s",
-		route.RouteKey.Platform, route.RouteKey.AccountID, route.RouteKey.Scope, route.Target)
+	return fmt.Errorf("%w: 未找到平台发送适配器: platform=%s account=%s scope=%s target=%s",
+		platformio.ErrDeliveryFailed, route.RouteKey.Platform, route.RouteKey.AccountID, route.RouteKey.Scope, route.Target)
 }
 
 func (a *Agent) sendViaPlatformIO(
@@ -620,7 +620,7 @@ func arrivalSeqFromReceipt(receipt platformio.DeliveryReceipt) uint64 {
 
 func platformIOSendError(batch platformio.DeliveryBatch) error {
 	if len(batch.Receipts) == 0 {
-		return fmt.Errorf("Platform IO 出站无适配器回执")
+		return fmt.Errorf("Platform IO 出站无适配器回执: %w", platformio.ErrDeliveryFailed)
 	}
 	for _, receipt := range batch.Receipts {
 		if unconfirmed, _ := receipt.Metadata[platformio.DeliveryUnconfirmedKey].(bool); unconfirmed {
@@ -629,7 +629,7 @@ func platformIOSendError(batch platformio.DeliveryBatch) error {
 	}
 	last := batch.Receipts[len(batch.Receipts)-1]
 	if last.Error != "" {
-		return fmt.Errorf("Platform IO 出站失败: %s", last.Error)
+		return fmt.Errorf("Platform IO 出站失败: %w: %s", platformio.ErrDeliveryFailed, last.Error)
 	}
-	return fmt.Errorf("Platform IO 出站失败")
+	return fmt.Errorf("Platform IO 出站失败: %w", platformio.ErrDeliveryFailed)
 }

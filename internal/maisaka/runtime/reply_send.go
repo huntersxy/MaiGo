@@ -78,7 +78,7 @@ func (a *Agent) doReplySendWith(ctx context.Context, session *Session, kind stri
 	} else {
 		results, err = a.sendGroupSpeakSegmentsDetailed(ctx, targetID, segments, replyTo, effectiveReplyTo, mentions, send, true)
 	}
-	if err != nil && !errors.Is(err, platformio.ErrDeliveryUnconfirmed) {
+	if err != nil && !errors.Is(err, platformio.ErrDeliveryUnconfirmed) && !errors.Is(err, platformio.ErrDeliveryFailed) {
 		return tools.ReplySendOutcome{}, err
 	}
 	outcome.Segments = results
