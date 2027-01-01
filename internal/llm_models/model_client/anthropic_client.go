@@ -527,7 +527,7 @@ func (r anthropicResponse) message(scope ContextProviderScope, requestPayload ma
 		case "text":
 			if text, _ := block["text"].(string); text != "" {
 				part := schema.NewContentBlock(&schema.AssistantGenText{Text: text})
-				if r.StopReason == "refusal" {
+				if contract.IsAnthropicRefusalStopReason(r.StopReason) {
 					part.Extra = map[string]any{"provider_refusal": true}
 				}
 				message.ContentBlocks = append(message.ContentBlocks, part)
@@ -569,7 +569,8 @@ func (r anthropicResponse) message(scope ContextProviderScope, requestPayload ma
 			}
 		}
 	}
-	if len(message.ContentBlocks) == 0 {
+	refusalResponse := contract.IsAnthropicRefusalStopReason(r.StopReason)
+	if len(message.ContentBlocks) == 0 && !refusalResponse {
 		return nil, &EmptyResponseError{Message: "Anthropic Messages 响应为空（" + r.StopReason + "）"}
 	}
 	if truncationReason != "" {
@@ -579,13 +580,15 @@ func (r anthropicResponse) message(scope ContextProviderScope, requestPayload ma
 		message.Extra[truncationReasonExtraKey] = truncationReason
 	}
 	tokenUsage, details, ok := r.Usage.tokenUsage()
-	if !ok {
+	if !ok && !refusalResponse {
 		return nil, &ParseError{Message: "Anthropic Messages 缺少 token 用量"}
 	}
 	message.ResponseMeta = &schema.AgenticResponseMeta{
 		ClaudeExtension: &claude.ResponseMetaExtension{ID: r.ID, StopReason: r.StopReason},
 		Extension:       details,
-		TokenUsage:      tokenUsage,
+	}
+	if tokenUsage != nil {
+		message.ResponseMeta.TokenUsage = tokenUsage
 	}
 	return message, nil
 }

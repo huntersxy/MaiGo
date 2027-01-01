@@ -82,6 +82,7 @@ func (c *AgenticLLMClient) GenerateResponseWithContext(ctx context.Context, fact
 	if err != nil {
 		return GenerationResult{}, err
 	}
+	providerDetails, modelDetails := c.runtimeDetails(ctx, activeName, info)
 	var started time.Time
 	var contextErr error
 	build := func(callCtx context.Context, selected string) ([]*schema.AgenticMessage, error) {
@@ -90,6 +91,7 @@ func (c *AgenticLLMClient) GenerateResponseWithContext(ctx context.Context, fact
 			if c.resolver != nil {
 				info = c.resolver.ModelInfo(selected)
 			}
+			providerDetails, modelDetails = c.runtimeDetails(callCtx, selected, info)
 		}
 		items, err := factory(callCtx, &info)
 		if err != nil {
@@ -128,6 +130,9 @@ func (c *AgenticLLMClient) GenerateResponseWithContext(ctx context.Context, fact
 		Response:        strings.TrimSpace(llm.GetContextResponseText(outputItems)),
 		Reasoning:       strings.TrimSpace(llm.GetContextResponseReasoning(outputItems)),
 		ToolCalls:       llm.GetContextResponseToolCalls(outputItems),
+		ModelIdentifier: info.ModelIdentifier,
+		ProviderDetails: providerDetails,
+		ModelDetails:    modelDetails,
 	}
 	if response != nil && response.ResponseMeta != nil && response.ResponseMeta.TokenUsage != nil {
 		usage := response.ResponseMeta.TokenUsage
@@ -140,6 +145,7 @@ func (c *AgenticLLMClient) GenerateResponseWithContext(ctx context.Context, fact
 	if result.TotalTokens == 0 {
 		result.TotalTokens = result.PromptTokens + result.CompletionTokens
 	}
+	applyProviderResponseMetadata(&result, response)
 	result.GenerationAttempts = []GenerationAttempt{{
 		AttemptID:       fmt.Sprintf("%s:%d", strings.TrimSpace(info.Name), 1),
 		WorkflowPurpose: "replyer",
@@ -156,6 +162,148 @@ func (c *AgenticLLMClient) GenerateResponseWithContext(ctx context.Context, fact
 		WireProtocol:    info.ClientType,
 	}}
 	return result, nil
+}
+
+func (c *AgenticLLMClient) runtimeDetails(ctx context.Context, modelName string, info ModelInfo) (map[string]any, map[string]any) {
+	providerDetails := info.ProviderDetails
+	modelDetails := info.ModelDetails
+	if (len(providerDetails) == 0 || len(modelDetails) == 0) && c != nil && c.resolver != nil {
+		if provider, ok := c.resolver.(ModelRuntimeDetailsProvider); ok {
+			if resolvedProvider, resolvedModel, ok := provider.ModelRuntimeDetails(ctx, modelName); ok {
+				if len(providerDetails) == 0 {
+					providerDetails = resolvedProvider
+				}
+				if len(modelDetails) == 0 {
+					modelDetails = resolvedModel
+				}
+			}
+		}
+	}
+	return providerDetails, modelDetails
+}
+
+func applyProviderResponseMetadata(result *GenerationResult, response *schema.AgenticMessage) {
+	if result == nil || response == nil {
+		return
+	}
+	payload := map[string]any{}
+	if response.ResponseMeta != nil {
+		meta := response.ResponseMeta
+		if ext := meta.OpenAIExtension; ext != nil {
+			if ext.ID != "" {
+				result.ResponseID = ext.ID
+			}
+			if ext.Status != "" {
+				result.ProviderStatus = string(ext.Status)
+			}
+			if ext.Error != nil {
+				result.ProviderError = ext.Error
+			}
+			if ext.IncompleteDetails != nil && ext.IncompleteDetails.Reason != "" && result.FinishReason == "" {
+				result.FinishReason = ext.IncompleteDetails.Reason
+			}
+			payload["openai_extension"] = ext
+		}
+		if ext := meta.GeminiExtension; ext != nil {
+			if result.ResponseID == "" {
+				result.ResponseID = ext.ID
+			}
+			if ext.FinishReason != "" {
+				result.FinishReason = ext.FinishReason
+			}
+			payload["gemini_extension"] = ext
+		}
+		if ext := meta.ClaudeExtension; ext != nil {
+			if result.ResponseID == "" {
+				result.ResponseID = ext.ID
+			}
+			if ext.StopReason != "" {
+				result.StopReason = ext.StopReason
+			}
+			payload["claude_extension"] = ext
+		}
+		if meta.TokenUsage != nil {
+			payload["token_usage"] = meta.TokenUsage
+		}
+	}
+	if response.Extra != nil {
+		if value, ok := response.Extra[llm.ProviderResponseIDExtraKey].(string); ok && value != "" {
+			if result.ResponseID == "" {
+				result.ResponseID = value
+			}
+			payload["provider_response_id"] = value
+		}
+		if value, ok := response.Extra[llm.ProviderFinishReasonExtraKey].(string); ok && value != "" {
+			if result.FinishReason == "" {
+				result.FinishReason = value
+			}
+			payload["provider_finish_reason"] = value
+		}
+		if value, ok := response.Extra[llm.ProviderRequestIDExtraKey].(string); ok && value != "" {
+			payload["provider_request_id"] = value
+		}
+	}
+	for _, item := range result.OutputItems {
+		if item.Type != llm.ContextItemAssistantMessage {
+			continue
+		}
+		for _, part := range item.Parts {
+			if part.Type == llm.ContextPartRefusal {
+				result.ProviderRefusal = true
+				if result.ProviderRefusalText == "" {
+					result.ProviderRefusalText = part.Refusal
+				}
+			}
+		}
+	}
+	for _, block := range response.ContentBlocks {
+		if block == nil || block.AssistantGenText == nil {
+			continue
+		}
+		if ext := block.AssistantGenText.OpenAIExtension; ext != nil && ext.Refusal != nil {
+			result.ProviderRefusal = true
+			if result.ProviderRefusalText == "" {
+				result.ProviderRefusalText = ext.Refusal.Reason
+			}
+		}
+		if refused, _ := block.Extra["provider_refusal"].(bool); refused {
+			result.ProviderRefusal = true
+			if result.ProviderRefusalText == "" {
+				result.ProviderRefusalText = block.AssistantGenText.Text
+			}
+		}
+	}
+	if result.ResponseID != "" {
+		payload["response_id"] = result.ResponseID
+	}
+	if result.FinishReason != "" {
+		payload["finish_reason"] = result.FinishReason
+	}
+	if result.StopReason != "" {
+		payload["stop_reason"] = result.StopReason
+	}
+	if result.ProviderStatus != "" {
+		payload["status"] = result.ProviderStatus
+	}
+	if result.ProviderError != nil {
+		payload["error"] = result.ProviderError
+	}
+	if result.ProviderRefusal {
+		payload["provider_refusal"] = true
+		payload["provider_refusal_text"] = result.ProviderRefusalText
+	}
+	payload["assistant_text"] = result.ResponseText()
+	payload["response_text"] = result.Response
+	payload["reasoning_text"] = result.ReasoningText()
+	payload["usage"] = map[string]any{
+		"prompt_tokens":            result.PromptTokens,
+		"completion_tokens":        result.CompletionTokens,
+		"total_tokens":             result.TotalTokens,
+		"prompt_cache_hit_tokens":  result.PromptCacheHitTokens,
+		"prompt_cache_miss_tokens": result.PromptCacheMissTokens,
+		"prompt_cache_reported":    result.PromptCacheReported,
+	}
+	result.ProviderResponse = payload
 }
 
 // resolveModel 显式模型名优先，否则沿用当前任务模型

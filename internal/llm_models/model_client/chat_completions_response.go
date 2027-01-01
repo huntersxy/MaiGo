@@ -37,6 +37,7 @@ const (
 
 // chatCompletionResponse 非流式响应
 type chatCompletionResponse struct {
+	ID      string                 `json:"id"`
 	Model   string                 `json:"model"`
 	Choices []chatCompletionChoice `json:"choices"`
 	Usage   *chatUsage             `json:"usage"`
@@ -44,6 +45,7 @@ type chatCompletionResponse struct {
 
 // chatCompletionChunk 流式事件
 type chatCompletionChunk struct {
+	ID      string                 `json:"id"`
 	Model   string                 `json:"model"`
 	Choices []chatCompletionChoice `json:"choices"`
 	Usage   *chatUsage             `json:"usage"`
@@ -116,6 +118,7 @@ type chatCompletionChoice struct {
 
 type chatCompletionMessage struct {
 	Content          json.RawMessage `json:"content"`
+	Refusal          json.RawMessage `json:"refusal"`
 	ReasoningContent json.RawMessage `json:"reasoning_content"`
 	Reasoning        json.RawMessage `json:"reasoning"`
 	ToolCalls        []chatToolCall  `json:"tool_calls"`
@@ -123,6 +126,7 @@ type chatCompletionMessage struct {
 
 type chatCompletionDelta struct {
 	Content          json.RawMessage `json:"content"`
+	Refusal          json.RawMessage `json:"refusal"`
 	ReasoningContent json.RawMessage `json:"reasoning_content"`
 	Reasoning        json.RawMessage `json:"reasoning"`
 	ToolCalls        []chatToolCall  `json:"tool_calls"`
@@ -214,6 +218,8 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int, record
 		return nil, &EmptyResponseError{Message: "响应解析失败，choices 为空或缺失"}
 	}
 	message := choice.Message
+	refusalText, _ := chatRawString(message.Refusal)
+	refusalText = strings.TrimSpace(refusalText)
 	truncationReason := toolTruncationReason(choice.FinishReason)
 	if truncationReason != "" && len(message.ToolCalls) > 0 {
 		return nil, &ParseError{Message: truncationReason}
@@ -264,7 +270,8 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int, record
 	chatWarnMaxTokens(c.model, choice.FinishReason, content, len(calls), maxTokens)
 
 	hasReplay := c.reasoningScope != nil && nativeReasoning != ""
-	if content == "" && reasoning == "" && len(calls) == 0 && !hasReplay {
+	refusalResponse := refusalText != "" || contract.IsContentFilterFinishReason(choice.FinishReason)
+	if content == "" && reasoning == "" && len(calls) == 0 && !hasReplay && !refusalResponse {
 		return nil, &EmptyResponseError{}
 	}
 	blocks := make([]*schema.ContentBlock, 0, 2+len(calls))
@@ -273,14 +280,29 @@ func (c *chatCompletionsClient) parseResponse(raw []byte, maxTokens *int, record
 	for _, call := range calls {
 		blocks = append(blocks, chatToolCallBlock(call, source))
 	}
+	if refusalText != "" {
+		block := schema.NewContentBlock(&schema.AssistantGenText{Text: refusalText})
+		block.Extra = map[string]any{"provider_refusal": true}
+		blocks = append(blocks, block)
+	}
 	blocks = attachChatReasoningReplay(blocks, c.reasoningScope, nativeReasoning)
+	extra := map[string]any{}
+	if id := strings.TrimSpace(response.ID); id != "" {
+		extra[contract.ProviderResponseIDExtraKey] = id
+	}
+	if choice.FinishReason != "" {
+		extra[contract.ProviderFinishReasonExtraKey] = choice.FinishReason
+	}
+	if truncationReason != "" {
+		extra[truncationReasonExtraKey] = truncationReason
+	}
 	out := &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
 		ResponseMeta:  chatResponseMeta(response.Usage),
 	}
-	if truncationReason != "" {
-		out.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+	if len(extra) > 0 {
+		out.Extra = extra
 	}
 	return out, nil
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"MaiGo/internal/llm_models/contract"
+
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -40,9 +42,11 @@ type chatCompletionsStreamBuilder struct {
 	toolArgMode          string
 	maxTokens            *int
 	model                string
+	responseID           string
 	finishReason         string
 	usage                *chatUsage
 	content              strings.Builder
+	refusal              strings.Builder
 	reasoning            strings.Builder
 	nativeReasoning      strings.Builder
 	think                chatThinkState
@@ -88,6 +92,9 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) error 
 	if b.model == "" && chunk.Model != "" {
 		b.model = chunk.Model
 	}
+	if b.responseID == "" && chunk.ID != "" {
+		b.responseID = chunk.ID
+	}
 	if chunk.Usage != nil {
 		b.usage = chunk.Usage
 		if b.recorder != nil {
@@ -113,6 +120,9 @@ func (b *chatCompletionsStreamBuilder) consume(chunk chatCompletionChunk) error 
 			} else if text, ok := chatRawString(choice.Delta.Content); ok && text != "" {
 				b.rawContent.WriteString(text)
 				b.addContent(text)
+			}
+			if refusal, ok := chatRawString(choice.Delta.Refusal); ok && refusal != "" {
+				b.refusal.WriteString(refusal)
 			}
 			for _, toolCall := range choice.Delta.ToolCalls {
 				b.accumulateToolCall(toolCall)
@@ -260,6 +270,7 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	}
 	content := strings.TrimSpace(b.content.String())
 	reasoning := strings.TrimSpace(b.reasoning.String())
+	refusalText := strings.TrimSpace(b.refusal.String())
 	truncationReason := toolTruncationReason(b.finishReason)
 	if truncationReason != "" && len(b.tools) > 0 {
 		return nil, false, &ParseError{Message: truncationReason}
@@ -271,7 +282,8 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	source := chatStandardToolCallSource(reasoning)
 	chatWarnMaxTokens(b.model, b.finishReason, content, len(calls), b.maxTokens)
 	hasReplay := b.client.reasoningScope != nil && b.nativeReasoning.Len() > 0
-	if content == "" && reasoning == "" && len(calls) == 0 && !hasReplay {
+	refusalResponse := refusalText != "" || contract.IsContentFilterFinishReason(b.finishReason)
+	if content == "" && reasoning == "" && len(calls) == 0 && !hasReplay && !refusalResponse {
 		return nil, false, &EmptyResponseError{}
 	}
 	blocks := make([]*schema.ContentBlock, 0, 2+len(calls))
@@ -280,13 +292,21 @@ func (b *chatCompletionsStreamBuilder) finish() (*schema.AgenticMessage, bool, e
 	for _, call := range calls {
 		blocks = append(blocks, chatToolCallBlock(call, source))
 	}
+	if refusalText != "" {
+		block := schema.NewContentBlock(&schema.AssistantGenText{Text: refusalText})
+		block.Extra = map[string]any{"provider_refusal": true}
+		blocks = append(blocks, block)
+	}
 	blocks = attachChatReasoningReplay(blocks, b.client.reasoningScope, b.nativeReasoning.String())
-	if len(blocks) == 0 && b.usage == nil {
+	if len(blocks) == 0 && b.usage == nil && !refusalResponse {
 		return nil, false, nil
 	}
 	msg := b.message(blocks)
 	if truncationReason != "" {
-		msg.Extra = map[string]any{truncationReasonExtraKey: truncationReason}
+		if msg.Extra == nil {
+			msg.Extra = map[string]any{}
+		}
+		msg.Extra[truncationReasonExtraKey] = truncationReason
 	}
 	message, err := normalizeTextToolCalls(msg, b.toolInfos, b.toolChoice, b.occupiedCallIDs)
 	if err != nil {
@@ -326,9 +346,24 @@ func (b *chatCompletionsStreamBuilder) buildToolCalls() ([]*schema.FunctionToolC
 }
 
 func (b *chatCompletionsStreamBuilder) message(blocks []*schema.ContentBlock) *schema.AgenticMessage {
+	extra := map[string]any{}
+	if id := strings.TrimSpace(b.responseID); id != "" {
+		extra[contract.ProviderResponseIDExtraKey] = id
+	}
+	if b.finishReason != "" {
+		extra[contract.ProviderFinishReasonExtraKey] = b.finishReason
+	}
+	if id := strings.TrimSpace(b.requestID); id != "" {
+		extra[contract.ProviderRequestIDExtraKey] = id
+	}
+	var messageExtra map[string]any
+	if len(extra) > 0 {
+		messageExtra = extra
+	}
 	return &schema.AgenticMessage{
 		Role:          schema.AgenticRoleTypeAssistant,
 		ContentBlocks: blocks,
 		ResponseMeta:  chatResponseMeta(b.usage),
+		Extra:         messageExtra,
 	}
 }

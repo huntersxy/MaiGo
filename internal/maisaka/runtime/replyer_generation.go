@@ -55,6 +55,8 @@ func (r replyerModelResolver) ResolveModel(ctx context.Context, requested string
 	if strings.TrimSpace(info.APIProvider) == "" {
 		info.APIProvider = resolved.Config.ProviderName
 	}
+	info.ProviderDetails = llm.ProviderReplayDetails(resolved.Config)
+	info.ModelDetails = llm.ModelReplayDetails(resolved.Config)
 	return replyer.ResolvedModel{Model: client, Name: requested, Info: info}, nil
 }
 
@@ -64,6 +66,21 @@ func (r replyerModelResolver) ModelInfo(modelName string) replyer.ModelInfo {
 		return replyer.ModelInfo{Name: strings.TrimSpace(modelName), ModelIdentifier: strings.TrimSpace(modelName)}
 	}
 	return r.agent.replyerModelInfo(modelName)
+}
+
+func (r replyerModelResolver) ModelRuntimeDetails(ctx context.Context, modelName string) (map[string]any, map[string]any, bool) {
+	if r.agent == nil {
+		return nil, nil, false
+	}
+	router := r.agent.llmRouterSnapshot()
+	if router == nil {
+		return nil, nil, false
+	}
+	resolved, err := router.ResolveModelRoute(ctx, r.task, modelName)
+	if err != nil {
+		return nil, nil, false
+	}
+	return llm.ProviderReplayDetails(resolved.Config), llm.ModelReplayDetails(resolved.Config), true
 }
 
 // ClientForTask 按任务名构造客户端
